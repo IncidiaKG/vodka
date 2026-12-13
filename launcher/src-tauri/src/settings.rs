@@ -282,6 +282,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn presentation_preserves_every_serialized_choice() {
+        let exported = definitions();
+        for setting in SETTINGS.iter().filter(|s| !s.ini_only()) {
+            let def = exported.iter().find(|d| d.key == setting.key).unwrap();
+            assert_eq!(def.advanced, def.evidence == "Unverified");
+            assert_eq!(def.choices.len(), setting.choices.len());
+            if def.launch_only {
+                continue;
+            }
+            for choice in setting.choices {
+                let change = Values::from([(def.key.into(), choice.text.into())]);
+                let saved = rewrite("", &change).unwrap();
+                assert_eq!(parse(&saved)[def.key], choice.text, "{}", def.key);
+                assert_eq!(parse_value(setting, &choice.value.to_string()), Some(choice.text), "{}", def.key);
+            }
+        }
+        let reflection = exported.iter().find(|d| d.key == "reflection_quality").unwrap();
+        assert_eq!(reflection.timing, "start");
+        assert_eq!(reflection.group, "Water & Reflections");
+    }
+
+    #[test]
     fn first_person_fov_has_a_distinct_default_and_preserves_camera_mode() {
         let key = "first_person_fov";
         let def = definitions().into_iter().find(|d| d.key == key).unwrap();
