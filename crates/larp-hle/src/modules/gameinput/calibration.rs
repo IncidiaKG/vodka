@@ -139,8 +139,13 @@ impl Preferences {
 }
 
 static PREFERENCES: LazyLock<Preferences> = LazyLock::new(|| {
-    let path = std::env::var_os("APPDATA").filter(|p| !p.is_empty())
-        .map(|p| PathBuf::from(p).join("app.skuza.vodka").join("controller-calibration.ini"));
+    // Keep a marked portable preview independent of the installed profile.
+    let path = std::env::current_exe().ok()
+        .and_then(|exe| exe.parent().map(Path::to_owned))
+        .filter(|dir| dir.join("vodka-portable.txt").is_file())
+        .or_else(|| std::env::var_os("APPDATA").filter(|p| !p.is_empty())
+            .map(|p| PathBuf::from(p).join("app.skuza.vodka")))
+        .map(|dir| dir.join("controller-calibration.ini"));
     let preferences = Preferences::open(path);
     tracing::info!(values = ?preferences.values(), "vodka-controller-calibration-v1");
     preferences
