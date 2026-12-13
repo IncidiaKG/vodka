@@ -91,6 +91,7 @@ impl Opt {
                 "Game Default (TAAU)".to_owned()
             }
             Some(i) => self.def.choices[i].text.to_owned(),
+            None if matches!(self.def.target, Target::Upscaler | Target::FrameGenerator) => "Auto".to_owned(),
             None if let Some(ours) = self.def.target.layer_default() => format!("default ({ours})"),
             None => match self.title {
                 Some(v) => format!("title ({})", self.number(v)),

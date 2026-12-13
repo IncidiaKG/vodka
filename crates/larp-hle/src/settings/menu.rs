@@ -135,9 +135,11 @@ pub(super) struct Menu {
 /// The options of settings page `page`, by index into the state's: not one given
 /// at the launch alone.
 fn on_page(s: &State, page: usize) -> Vec<usize> {
-    (0..s.opts.len())
+    let mut list: Vec<_> = (0..s.opts.len())
         .filter(|&i| s.opts[i].def.page == PAGES[page] && !s.opts[i].def.at_launch() && !s.opts[i].def.ini_only())
-        .collect()
+        .collect();
+    list.sort_by_key(|&i| s.opts[i].def.group().0);
+    list
 }
 
 fn index(pick: Pick) -> usize {
@@ -625,13 +627,13 @@ fn change(s: &mut State, o: usize, to: Pick) {
         w @ (When::Now | When::Reset) if !def.target.in_block() => {
             opt.running = to;
             super::ours(def.target, to.map(|i| def.choices[i].value));
-            if w == When::Now { "at once, by the layer" } else { "at the title's frame reset, which the layer asks for" }
+            if def.xess_startup() { "XeSS FG requires a new launch" } else if w == When::Now { "at once, by the layer" } else { "at the title's frame reset, which the layer asks for" }
                 .to_owned()
         }
         w @ (When::Now | When::Reset) => {
             opt.queued = Some(to);
             QUEUED.store(true, std::sync::atomic::Ordering::Release);
-            if w == When::Now { "at once" } else { "at once, by the title's frame reset" }.to_owned()
+            if w == When::Now { "live request" } else { "renderer reset requested" }.to_owned()
         }
         When::Start(why) => format!("at the next start ({why})"),
     };
@@ -671,18 +673,28 @@ fn rule() -> Row {
     row(Band::Rule, Vec::new())
 }
 
+// Keep the timing column clear even for long defaults and environment values.
+fn value_text(text: &str) -> String {
+    let width = usize::from(WHEN_AT - VALUE_AT - 1);
+    if text.chars().count() <= width {
+        return text.to_owned();
+    }
+    let suffix = if text.ends_with(" >") { "... >" } else { "..." };
+    text.chars().take(width - suffix.len()).collect::<String>() + suffix
+}
+
 fn when_text(when: When) -> (&'static str, Tone) {
     match when {
-        When::Now => ("now", Tone::Now),
-        When::Reset => ("now, resets", Tone::Now),
+        When::Now => ("live request", Tone::Now),
+        When::Reset => ("frame reset", Tone::Now),
         When::Start(_) => ("next start", Tone::Later),
     }
 }
 
 fn title_bar(page: usize) -> Row {
     let mut title = vec![span(1, "Settings", Tone::Heading)];
-    let mut column = 42;
-    for (i, name) in ["Picture", "Untested", "Controls"].iter().enumerate() {
+    let mut column = 37;
+    for (i, name) in ["Picture", "Experimental", "Controls"].iter().enumerate() {
         let tone = if i == page { Tone::Value } else { Tone::Dim };
         let text = if i == page {
             format!("[{name}]")
@@ -880,10 +892,10 @@ fn show(s: &mut State) {
     let top = s.menu.top[page];
     let mut rows = Vec::new();
     rows.push(title_bar(page));
-    let about_page = match PAGES[page] {
-        Page::Picture => "Read in the title's code.",
-        Page::Untested => "Read by the title; their effect on this host is not known.",
-    };
+    let about_page = list.get(at).map_or_else(String::new, |&i| {
+        let def = s.opts[i].def;
+        format!("{} / {} / {}", def.group().1, def.owner(), def.evidence())
+    });
     rows.push(row(
         Band::Plain,
         vec![
@@ -911,21 +923,21 @@ fn show(s: &mut State) {
         let mut spans = vec![span(LABEL_AT, opt.def.label, label_tone)];
         match (&opt.env, s.menu.edit.filter(|_| selected)) {
             (Some((text, _)), _) => {
-                spans.push(span(VALUE_AT, text.clone(), Tone::Fixed));
+                spans.push(span(VALUE_AT, value_text(text), Tone::Fixed));
                 spans.push(span(WHEN_AT, "environment", Tone::Fixed));
             }
             (None, Some(e)) => {
                 spans.push(span(
                     VALUE_AT,
-                    format!("< {} >", opt.text(pick(e))),
+                    value_text(&format!("< {} >", opt.text(pick(e)))),
                     Tone::Value,
                 ));
-                let (w, t) = when_text(opt.when(s.live));
+                let (w, t) = if opt.def.xess_startup() { ("backend", Tone::Later) } else { when_text(opt.when(s.live)) };
                 spans.push(span(WHEN_AT, w, t));
             }
             (None, None) => {
-                spans.push(span(VALUE_AT, opt.text(opt.wanted), Tone::Value));
-                let (w, t) = when_text(opt.when(s.live));
+                spans.push(span(VALUE_AT, value_text(&opt.text(opt.wanted)), Tone::Value));
+                let (w, t) = if opt.def.xess_startup() { ("backend", Tone::Later) } else { when_text(opt.when(s.live)) };
                 spans.push(span(WHEN_AT, w, t));
             }
         }
@@ -968,7 +980,14 @@ fn show(s: &mut State) {
                 } else {
                     super::ours_status(o.def.target)
                 };
-                (file::when(when), tone, running)
+                let hint = if o.def.xess_startup() {
+                    "DLSS/FSR request at present. XeSS generation and multiplier require a new launch.".to_owned()
+                } else if o.def.page == Page::Untested && !matches!(when, When::Start(_)) {
+                    "Title request only. Effect and live safety unverified. Test after restart.".to_owned()
+                } else {
+                    file::when(when)
+                };
+                (hint, tone, running)
             }
         },
         None => (String::new(), Tone::Dim, String::new()),
@@ -1009,6 +1028,14 @@ fn show(s: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn values_leave_space_for_timing() {
+        assert_eq!(value_text("title"), "title");
+        let text = value_text("< default (DLSS where the card has it, else FSR) >");
+        assert!(text.ends_with(" >"));
+        assert!(text.len() < usize::from(WHEN_AT - VALUE_AT));
+    }
 
     #[test]
     fn reflection_quality_waits_for_restart_in_both_directions() {
