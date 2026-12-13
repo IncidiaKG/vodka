@@ -25,6 +25,12 @@ pub struct Definition {
     default_detail: Option<&'static str>,
     advanced: bool,
     launch_only: bool,
+    group: &'static str,
+    order: u8,
+    owner: &'static str,
+    evidence: &'static str,
+    timing: &'static str,
+    xess_startup: bool,
 }
 
 pub fn definitions() -> Vec<Definition> {
@@ -39,6 +45,16 @@ pub fn definitions() -> Vec<Definition> {
             default_detail: def.target.layer_default(),
             advanced: def.page == Page::Untested,
             launch_only: def.at_launch(),
+            group: def.group().1,
+            order: def.group().0,
+            owner: def.owner(),
+            evidence: def.evidence(),
+            timing: match def.when {
+                title::When::Now => "live",
+                title::When::Reset => "reset",
+                title::When::Start(_) => "start",
+            },
+            xess_startup: def.xess_startup(),
         })
         .collect()
 }
