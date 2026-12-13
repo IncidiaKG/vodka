@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use larp_game::settings::{Page, Target, When};
 use larp_gpu::overlay::{self, Band, Panel, Row, Span, Tone};
 
-use crate::modules::gameinput::{calibration, mnk};
+use crate::modules::gameinput::{LastInput, calibration, last_input, mnk};
 use crate::vehicle::AutoCenterMode;
 
 use super::{Pick, QUEUED, State, file, save_choice, state};
@@ -864,7 +864,45 @@ fn title_bar(page: usize) -> Row {
     row(Band::Title, title)
 }
 
-fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'static str) {
+// F10 uses the overlay's text font, not the title's icon movie.
+// Read the existing input classification only when constructing a panel.
+struct Prompts {
+    confirm: &'static str,
+    back: &'static str,
+    navigation: &'static str,
+    directions: &'static str,
+}
+
+impl Prompts {
+    fn for_input(input: Option<LastInput>) -> Self {
+        match input {
+            Some(LastInput::PlayStationPad) => Self {
+                confirm: "Cross", back: "Circle", navigation: "D-pad Up/Down move   L1/R1 tab", directions: "D-pad",
+            },
+            Some(LastInput::Pad) => Self {
+                confirm: "A", back: "B", navigation: "D-pad Up/Down move   LB/RB tab", directions: "D-pad",
+            },
+            Some(LastInput::KeyboardMouse) | None => Self {
+                confirm: "Enter", back: "Esc", navigation: "Up/Down move   Left/Right tab", directions: "Arrows",
+            },
+        }
+    }
+
+    fn browse(&self, action: &str, back: &str) -> String {
+        format!("{}   {} {action}   {} {back}", self.navigation, self.confirm, self.back)
+    }
+
+    fn edit(&self, fov: bool) -> String {
+        if fov {
+            format!("{} adjust   Down reset   {} save   {} cancel",
+                self.directions, self.confirm, self.back)
+        } else {
+            format!("{} choose   {} set   {} cancel", self.directions, self.confirm, self.back)
+        }
+    }
+}
+
+fn control_row_view(r: ControlRow, prompts: &Prompts) -> (&'static str, String, &'static str, &'static str) {
     match r {
         ControlRow::AimSensitivity => (
             "Aim sensitivity",
@@ -931,7 +969,7 @@ fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'sta
         }
         ControlRow::ResetDefaults => (
             "Reset controls to defaults",
-            "press Enter".to_owned(),
+            format!("press {}", prompts.confirm),
             "now",
             "Restore all default Mouse & Keyboard settings and bindings in bindings.ini.",
         ),
@@ -939,6 +977,7 @@ fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'sta
 }
 
 fn show_controls(s: &State) {
+    let prompts = Prompts::for_input(last_input());
     let list = control_rows(s.menu.section.unwrap_or(GENERAL));
     let at = s.menu.cursor[CONTROLS_PAGE].min(list.len().saturating_sub(1));
     let top = s.menu.top[CONTROLS_PAGE];
@@ -959,7 +998,7 @@ fn show_controls(s: &State) {
             continue;
         };
         let selected = top + slot == at;
-        let (label, value, when, _) = control_row_view(item);
+        let (label, value, when, _) = control_row_view(item, &prompts);
         let label_tone = if selected { Tone::Heading } else { Tone::Text };
         let when_tone = match when {
             "next start" => Tone::Later,
@@ -981,7 +1020,7 @@ fn show_controls(s: &State) {
     }
 
     rows.push(rule());
-    let about_text = list.get(at).map_or("", |&item| control_row_view(item).3);
+    let about_text = list.get(at).map_or("", |&item| control_row_view(item, &prompts).3);
     let mut about = wrap(about_text, (COLUMNS - 2) as usize);
     about.resize(ABOUT_ROWS, String::new());
     for line in about.into_iter().take(ABOUT_ROWS) {
@@ -1025,11 +1064,11 @@ fn show_controls(s: &State) {
     rows.push(row(Band::Plain, vec![span(1, status, Tone::Later)]));
     rows.push(rule());
     let hints = if s.menu.rebind.is_some() {
-        "Press key or Mouse1-5   Esc cancel   Delete clear"
+        "Press key or Mouse1-5   Esc cancel   Delete clear".to_owned()
     } else if s.menu.edit.is_some() {
-        "Left/Right choose   A/Enter set   B/Esc cancel"
+        prompts.edit(false)
     } else {
-        "Up/Down move  Left/Right tab  Enter edit/rebind  Esc back  F10 hide"
+        prompts.browse("edit/rebind", "back")
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
     overlay::show(Panel { columns: COLUMNS, rows });
@@ -1064,7 +1103,7 @@ fn category_panel(page: usize, at: usize) -> Panel {
     rows.resize_with(4 + VISIBLE + ABOUT_ROWS + EFFECT_ROWS + 1, || row(Band::Plain, Vec::new()));
     rows.push(rule());
     rows.push(row(Band::Plain, vec![span(1,
-        "Up/Down move   Left/Right tab   A/Enter open   B/Esc close   F10 hide", Tone::Dim)]));
+        Prompts::for_input(last_input()).browse("open", "close"), Tone::Dim)]));
     Panel { columns: COLUMNS, rows }
 }
 
@@ -1075,10 +1114,11 @@ fn calibration_panel(
     sample: Option<calibration::Sample>,
     note: Option<&str>,
 ) -> Panel {
+    let prompts = Prompts::for_input(last_input());
     let mut rows = vec![
         title_bar(CONTROLS_PAGE),
         row(Band::Plain, vec![
-            span(1, "Controller Deadzone / D-pad or arrows to edit", Tone::Dim),
+            span(1, format!("Controller Deadzone / {} to edit", prompts.directions), Tone::Dim),
             span(WHEN_AT + 6, format!("{}/{}", at + 1, values.len() + 1), Tone::Dim),
         ]),
         rule(),
@@ -1096,7 +1136,7 @@ fn calibration_panel(
     }
     rows.push(row(
         if at == calibration::SETTINGS.len() { Band::Selected } else { Band::Plain },
-        vec![span(LABEL_AT, "Reset deadzones to zero", Tone::Text), span(VALUE_AT, "A / Enter", Tone::Value)],
+        vec![span(LABEL_AT, "Reset deadzones to zero", Tone::Text), span(VALUE_AT, prompts.confirm, Tone::Value)],
     ));
     rows.resize_with(3 + VISIBLE, || row(Band::Plain, Vec::new()));
     rows.push(rule());
@@ -1126,9 +1166,9 @@ fn calibration_panel(
     rows.push(row(Band::Plain, vec![span(1, status.chars().take((COLUMNS - 2) as usize).collect::<String>(), Tone::Later)]));
     rows.push(rule());
     let hints = if edit.is_some() {
-        "Left/Right choose   A/Enter set   B/Esc cancel"
+        prompts.edit(false)
     } else {
-        "Up/Down move   Left/Right tab   A/Enter change   B/Esc back   F10 hide"
+        prompts.browse("change", "back")
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
     Panel { columns: COLUMNS, rows }
@@ -1137,6 +1177,24 @@ fn calibration_panel(
 #[cfg(test)]
 mod calibration_tests {
     use super::*;
+
+    #[test]
+    fn navigation_prompts_follow_last_input_and_fit_the_panel() {
+        for (input, confirm, back, tabs) in [
+            (None, "Enter", "Esc", "Left/Right"),
+            (Some(LastInput::KeyboardMouse), "Enter", "Esc", "Left/Right"),
+            (Some(LastInput::Pad), "A", "B", "LB/RB"),
+            (Some(LastInput::PlayStationPad), "Cross", "Circle", "L1/R1"),
+        ] {
+            let prompts = Prompts::for_input(input);
+            let browse = prompts.browse("edit/rebind", "back");
+            assert!(browse.contains(tabs));
+            for text in [browse, prompts.edit(false), prompts.edit(true)] {
+                assert!(text.contains(confirm) && text.contains(back));
+                assert!(text.is_ascii() && text.len() <= usize::from(COLUMNS - 2));
+            }
+        }
+    }
 
     #[test]
     fn indexes_fit_and_cover_all_rows() {
@@ -1355,14 +1413,11 @@ fn show(s: &mut State) {
         );
     }
     rows.push(rule());
-    let hints = if s.menu.edit.is_some() && selected.is_some_and(|o| o.def.target == Target::FirstPersonFov) {
-        "Left/Right adjust   Down reset   A/Enter save   B/Esc cancel"
-    } else if s.menu.edit.is_some() {
-        "Left/Right choose   A/Enter set   B/Esc cancel"
-    } else if page == EXPERIMENTAL {
-        "Up/Down move   Left/Right tab   A/Enter change   B/Esc back   F10 hide"
+    let prompts = Prompts::for_input(last_input());
+    let hints = if s.menu.edit.is_some() {
+        prompts.edit(selected.is_some_and(|o| o.def.target == Target::FirstPersonFov))
     } else {
-        "Up/Down move   Left/Right page   A/Enter change   B/Esc back   F10 hide"
+        prompts.browse("change", if page == EXPERIMENTAL { "back" } else { "close" })
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
     overlay::show(Panel {
