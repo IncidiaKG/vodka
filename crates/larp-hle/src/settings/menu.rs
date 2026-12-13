@@ -46,10 +46,61 @@ const ABOUT_ROWS: usize = 2;
 /// Rows of when its change takes effect.
 const EFFECT_ROWS: usize = 2;
 
-const PAGES: [Page; 2] = [Page::Picture, Page::Untested];
-const CONTROLS_PAGE: usize = 2;
-const CALIBRATION_PAGE: usize = 3;
-const PAGE_COUNT: usize = 4;
+const CONTROLS_PAGE: usize = 1;
+const EXPERIMENTAL: usize = 2;
+const PAGE_COUNT: usize = 3;
+const DEADZONE: &str = "Controller Deadzone";
+const GENERAL: &str = "Mouse & Keyboard";
+const MOVEMENT: &str = "Movement & Camera";
+const ACTIONS: &str = "Buttons & Actions";
+const VEHICLES: &str = "Vehicles & Aircraft";
+const MENUS: &str = "Menus & D-pad";
+const NATIVE: &str = "Native PC Actions";
+
+fn binding_group(key: &str) -> &'static str {
+    match key {
+        "MoveUp" | "MoveDown" | "MoveLeft" | "MoveRight" | "Sprint" | "RightStickMouse"
+        | "LookUp" | "LookDown" | "LookLeft" | "LookRight" => MOVEMENT,
+        "Horn" | "Handbrake" => VEHICLES,
+        "Menu" | "View" => MENUS,
+        "Headlights" | "QuickThrow" | "SwitchShoulder" | "Dive" | "VehicleAim" | "Focus" => NATIVE,
+        k if k.starts_with("Aircraft") => VEHICLES,
+        k if k.starts_with("Dpad") => MENUS,
+        _ => ACTIONS,
+    }
+}
+
+fn experimental_group(def: &larp_game::settings::Setting) -> &'static str {
+    match def.key {
+        k if k.starts_with("vehicle_") || k.starts_with("ped_") => "Vehicles & Pedestrians",
+        _ if def.group().1 == "World, Vehicles & Peds" => "World & Effects",
+        k if k.starts_with("tex_lod_scale_") => "Texture Distances",
+        k if k.starts_with("rt_") || k == "bvh_quality" => "Ray Tracing",
+        _ if def.group().1 == "Shadows & Ray Tracing" => "Shadows",
+        _ => def.group().1,
+    }
+}
+
+fn categories(page: usize) -> Vec<(&'static str, usize)> {
+    if page == CONTROLS_PAGE {
+        let mut groups = vec![(DEADZONE, calibration::SETTINGS.len())];
+        for name in [GENERAL, MOVEMENT, ACTIONS, NATIVE, VEHICLES, MENUS] {
+            groups.push((name, control_rows(name).len()));
+        }
+        return groups;
+    }
+    let mut groups: Vec<(&str, usize)> = Vec::new();
+    for def in larp_game::settings::SETTINGS.iter().filter(|d| d.page == Page::Untested) {
+        let name = experimental_group(def);
+        if let Some((_, count)) = groups.iter_mut().find(|(key, _)| *key == name) {
+            *count += 1;
+        } else {
+            groups.push((name, 1));
+        }
+    }
+    groups.sort_by_key(|&(name, _)| name);
+    groups
+}
 
 const AIM_SENS_STEPS: &[f32] = &[
     0.0004, 0.0006, 0.0008, 0.0010, 0.0012, 0.0015, 0.0018, 0.0022, 0.0026, 0.0030, 0.0040, 0.0050,
@@ -73,22 +124,20 @@ enum ControlRow {
     ResetDefaults,
 }
 
-fn control_rows() -> Vec<ControlRow> {
-    let mut rows = vec![
-        ControlRow::AimSensitivity,
-        ControlRow::StickSensitivity,
-        ControlRow::InvertY,
-        ControlRow::SprintMode,
-        ControlRow::KeyboardDriving,
-        ControlRow::VehicleAutoCenter,
-        ControlRow::NativeActions,
-        ControlRow::WheelWeaponSwitch,
-        ControlRow::PromptStyle,
-    ];
-    for i in 0..mnk::CONTROLS.len() {
-        rows.push(ControlRow::Bind(i));
+fn control_rows(group: &str) -> Vec<ControlRow> {
+    use ControlRow::*;
+    if group == GENERAL {
+        return vec![
+            AimSensitivity, StickSensitivity, InvertY, SprintMode, KeyboardDriving,
+            VehicleAutoCenter, NativeActions, WheelWeaponSwitch, PromptStyle, ResetDefaults,
+        ];
     }
-    rows.push(ControlRow::ResetDefaults);
+    let mut rows = Vec::new();
+    for i in 0..mnk::CONTROLS.len() {
+        if binding_group(mnk::CONTROLS[i].key) == group {
+            rows.push(ControlRow::Bind(i));
+        }
+    }
     rows
 }
 
@@ -111,6 +160,8 @@ struct Rebind {
 pub(super) struct Menu {
     open: bool,
     page: usize,
+    section: Option<&'static str>,
+    category: [usize; PAGE_COUNT],
     /// Per page: the option the cursor is on and the first one shown.
     cursor: [usize; PAGE_COUNT],
     top: [usize; PAGE_COUNT],
@@ -138,9 +189,20 @@ pub(super) struct Menu {
 /// at the launch alone.
 fn on_page(s: &State, page: usize) -> Vec<usize> {
     let mut list: Vec<_> = (0..s.opts.len())
-        .filter(|&i| s.opts[i].def.page == PAGES[page] && !s.opts[i].def.at_launch() && !s.opts[i].def.ini_only())
+        .filter(|&i| {
+            let def = s.opts[i].def;
+            if page == EXPERIMENTAL {
+                def.page == Page::Untested && Some(experimental_group(def)) == s.menu.section
+            } else {
+                def.page == Page::Picture && !def.at_launch() && !def.ini_only()
+            }
+        })
         .collect();
-    list.sort_by_key(|&i| s.opts[i].def.group().0);
+    if page == EXPERIMENTAL {
+        list.sort_by_key(|&i| s.opts[i].def.label);
+    } else {
+        list.sort_by_key(|&i| s.opts[i].def.group().0);
+    }
     list
 }
 
@@ -295,19 +357,13 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         _ => {}
     }
     if act != 0 {
-        let prior_page = s.menu.page;
         act_on(s, act);
-        if s.menu.page != prior_page
-            && (s.menu.page == CALIBRATION_PAGE || prior_page == CALIBRATION_PAGE)
-        {
-            s.menu.repeat = None;
-        }
         if s.menu.open {
             show(s);
         }
     } else if fov::mouse(s) {
         show(s);
-    } else if s.menu.page == CALIBRATION_PAGE
+    } else if s.menu.section == Some(DEADZONE)
         && s.menu.calibration_refresh.is_none_or(|last| now.duration_since(last) >= Duration::from_millis(50))
     {
         s.menu.calibration_refresh = Some(now);
@@ -480,7 +536,7 @@ fn apply_control_choice(s: &mut State, row: ControlRow, idx: usize) {
 }
 
 fn act_on_controls(s: &mut State, act: u32) {
-    let list = control_rows();
+    let list = control_rows(s.menu.section.unwrap_or(GENERAL));
     let at = s.menu.cursor[CONTROLS_PAGE].min(list.len().saturating_sub(1));
     let Some(&row) = list.get(at) else { return };
     s.menu.note = None;
@@ -504,10 +560,6 @@ fn act_on_controls(s: &mut State, act: u32) {
         s.menu.cursor[CONTROLS_PAGE] = (at + list.len() - 1) % list.len();
     } else if act & DOWN != 0 {
         s.menu.cursor[CONTROLS_PAGE] = (at + 1) % list.len();
-    } else if act & (LEFT | PREV_PAGE) != 0 {
-        s.menu.page = (s.menu.page + PAGE_COUNT - 1) % PAGE_COUNT;
-    } else if act & (RIGHT | NEXT_PAGE) != 0 {
-        s.menu.page = (s.menu.page + 1) % PAGE_COUNT;
     } else if act & CONFIRM != 0 {
         if !mnk::enabled() {
             s.menu.note = Some("Mouse & Keyboard inactive (check Enabled=1 or bindings.ini syntax).".to_owned());
@@ -529,9 +581,6 @@ fn act_on_controls(s: &mut State, act: u32) {
             }
             _ => s.menu.edit = Some(control_current_idx(row)),
         }
-    } else if act & BACK != 0 {
-        close(s);
-        return;
     }
 
     let page = s.menu.page;
@@ -546,8 +595,6 @@ fn act_on_controls(s: &mut State, act: u32) {
 
 #[derive(Debug, PartialEq, Eq)]
 enum CalibrationAction {
-    Close,
-    Page(usize),
     Move(usize),
     Edit(Option<usize>),
     Save(u8),
@@ -571,13 +618,7 @@ fn calibration_action(at: usize, edit: Option<usize>, current: u8, act: u32) -> 
             Ignore
         };
     }
-    if act & BACK != 0 {
-        Close
-    } else if act & (LEFT | PREV_PAGE) != 0 {
-        Page(CONTROLS_PAGE)
-    } else if act & (RIGHT | NEXT_PAGE) != 0 {
-        Page(0)
-    } else if act & UP != 0 {
+    if act & UP != 0 {
         Move((at + reset) % (reset + 1))
     } else if act & DOWN != 0 {
         Move((at + 1) % (reset + 1))
@@ -589,13 +630,11 @@ fn calibration_action(at: usize, edit: Option<usize>, current: u8, act: u32) -> 
 }
 
 fn act_on_calibration(s: &mut State, act: u32) {
-    let at = s.menu.cursor[CALIBRATION_PAGE];
+    let at = s.menu.cursor[CONTROLS_PAGE];
     s.menu.note = None;
     let current = calibration::values().get(at).copied().unwrap_or_default();
     let result = match calibration_action(at, s.menu.edit, current, act) {
-        CalibrationAction::Close => return close(s),
-        CalibrationAction::Page(page) => { s.menu.page = page; return; }
-        CalibrationAction::Move(at) => { s.menu.cursor[CALIBRATION_PAGE] = at; return; }
+        CalibrationAction::Move(at) => { s.menu.cursor[CONTROLS_PAGE] = at; return; }
         CalibrationAction::Edit(edit) => {
             s.menu.edit = edit;
             s.menu.repeat = None;
@@ -610,14 +649,49 @@ fn act_on_calibration(s: &mut State, act: u32) {
         CalibrationAction::Ignore => return,
     };
     s.menu.note = Some(match result {
-        Ok(()) => "Controller calibration saved.".to_owned(),
-        Err(e) => format!("Could not save controller calibration: {e}"),
+        Ok(()) => "Controller deadzones saved.".to_owned(),
+        Err(e) => format!("Could not save controller deadzones: {e}"),
     });
 }
 
 fn act_on(s: &mut State, act: u32) {
     let page = s.menu.page;
-    if page == CALIBRATION_PAGE {
+    if s.menu.edit.is_none() {
+        let menu = &mut s.menu;
+        if act & (LEFT | RIGHT | PREV_PAGE | NEXT_PAGE) != 0 {
+            let step = if act & (LEFT | PREV_PAGE) != 0 { PAGE_COUNT - 1 } else { 1 };
+            menu.page = (page + step) % PAGE_COUNT;
+            menu.section = None;
+            menu.repeat = None;
+            menu.note = None;
+            return;
+        }
+        if act & BACK != 0 {
+            if menu.section.take().is_none() {
+                close(s);
+            } else {
+                menu.note = None;
+                menu.repeat = None;
+            }
+            return;
+        }
+        if page != 0 && menu.section.is_none() {
+            let groups = categories(page);
+            let at = &mut menu.category[page];
+            if act & UP != 0 {
+                *at = (*at + groups.len() - 1) % groups.len();
+            } else if act & DOWN != 0 {
+                *at = (*at + 1) % groups.len();
+            } else if act & CONFIRM != 0 {
+                menu.section = Some(groups[*at].0);
+                menu.cursor[page] = 0;
+                menu.top[page] = 0;
+                menu.repeat = None;
+            }
+            return;
+        }
+    }
+    if s.menu.section == Some(DEADZONE) {
         act_on_calibration(s, act);
         return;
     }
@@ -654,10 +728,6 @@ fn act_on(s: &mut State, act: u32) {
         s.menu.cursor[page] = (at + list.len() - 1) % list.len();
     } else if act & DOWN != 0 {
         s.menu.cursor[page] = (at + 1) % list.len();
-    } else if act & (LEFT | PREV_PAGE) != 0 {
-        s.menu.page = (page + PAGE_COUNT - 1) % PAGE_COUNT;
-    } else if act & (RIGHT | NEXT_PAGE) != 0 {
-        s.menu.page = (page + 1) % PAGE_COUNT;
     } else if act & CONFIRM != 0 {
         match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
             Some(var) => {
@@ -677,9 +747,6 @@ fn act_on(s: &mut State, act: u32) {
                 });
             }
         }
-    } else if act & BACK != 0 {
-        close(s);
-        return;
     }
     let page = s.menu.page;
     let at = s.menu.cursor[page];
@@ -782,8 +849,8 @@ fn when_text(when: When) -> (&'static str, Tone) {
 
 fn title_bar(page: usize) -> Row {
     let mut title = vec![span(1, "Settings", Tone::Heading)];
-    let mut column = 25;
-    for (i, name) in ["Picture", "Experimental", "Controls", "Calibration"].iter().enumerate() {
+    let mut column = 37;
+    for (i, name) in ["Picture", "Controls", "Experimental"].iter().enumerate() {
         let tone = if i == page { Tone::Value } else { Tone::Dim };
         let text = if i == page {
             format!("[{name}]")
@@ -872,7 +939,7 @@ fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'sta
 }
 
 fn show_controls(s: &State) {
-    let list = control_rows();
+    let list = control_rows(s.menu.section.unwrap_or(GENERAL));
     let at = s.menu.cursor[CONTROLS_PAGE].min(list.len().saturating_sub(1));
     let top = s.menu.top[CONTROLS_PAGE];
     let mut rows = Vec::new();
@@ -880,7 +947,7 @@ fn show_controls(s: &State) {
     rows.push(row(
         Band::Plain,
         vec![
-            span(1, "Live Mouse & Keyboard (set in-game Controls preset to Classic).", Tone::Dim),
+            span(1, format!("Controls / {}", s.menu.section.unwrap_or(GENERAL)), Tone::Dim),
             span(WHEN_AT + 6, format!("{}/{}", at + 1, list.len()), Tone::Dim),
         ],
     ));
@@ -962,10 +1029,43 @@ fn show_controls(s: &State) {
     } else if s.menu.edit.is_some() {
         "Left/Right choose   A/Enter set   B/Esc cancel"
     } else {
-        "Up/Down move  Left/Right tab  Enter edit/rebind  Esc close  F10 hide"
+        "Up/Down move  Left/Right tab  Enter edit/rebind  Esc back  F10 hide"
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
     overlay::show(Panel { columns: COLUMNS, rows });
+}
+
+fn category_panel(page: usize, at: usize) -> Panel {
+    let groups = categories(page);
+    let mut rows = vec![
+        title_bar(page),
+        row(Band::Plain, vec![
+            span(1, "Choose a category", Tone::Dim),
+            span(WHEN_AT + 6, format!("{}/{}", at + 1, groups.len()), Tone::Dim),
+        ]),
+        rule(),
+    ];
+    for (i, &(name, count)) in groups.iter().enumerate() {
+        let selected = i == at;
+        rows.push(row(if selected { Band::Selected } else { Band::Plain }, vec![
+            span(LABEL_AT, name, if selected { Tone::Heading } else { Tone::Text }),
+            span(WHEN_AT, format!("{count} settings >"), Tone::Value),
+        ]));
+    }
+    rows.resize_with(3 + VISIBLE, || row(Band::Plain, Vec::new()));
+    rows.push(rule());
+    let hint = match groups[at].0 {
+        DEADZONE => "Adjust stick and trigger deadzones. Test both sticks with live readings.",
+        GENERAL => "Sensitivity, input preferences and reset for mouse and keyboard.",
+        _ if page == CONTROLS_PAGE => "Choose an action to change its mouse or keyboard binding.",
+        _ => "Native settings. Effects and safety of live changes are unverified.",
+    };
+    rows.push(row(Band::Plain, vec![span(1, hint, Tone::Text)]));
+    rows.resize_with(4 + VISIBLE + ABOUT_ROWS + EFFECT_ROWS + 1, || row(Band::Plain, Vec::new()));
+    rows.push(rule());
+    rows.push(row(Band::Plain, vec![span(1,
+        "Up/Down move   Left/Right tab   A/Enter open   B/Esc close   F10 hide", Tone::Dim)]));
+    Panel { columns: COLUMNS, rows }
 }
 
 fn calibration_panel(
@@ -976,9 +1076,9 @@ fn calibration_panel(
     note: Option<&str>,
 ) -> Panel {
     let mut rows = vec![
-        title_bar(CALIBRATION_PAGE),
+        title_bar(CONTROLS_PAGE),
         row(Band::Plain, vec![
-            span(1, "Use the D-pad or arrows. Move both sticks to test.", Tone::Dim),
+            span(1, "Controller Deadzone / D-pad or arrows to edit", Tone::Dim),
             span(WHEN_AT + 6, format!("{}/{}", at + 1, values.len() + 1), Tone::Dim),
         ]),
         rule(),
@@ -1028,7 +1128,7 @@ fn calibration_panel(
     let hints = if edit.is_some() {
         "Left/Right choose   A/Enter set   B/Esc cancel"
     } else {
-        "Up/Down move   Left/Right tab   A/Enter change   B/Esc close   F10 hide"
+        "Up/Down move   Left/Right tab   A/Enter change   B/Esc back   F10 hide"
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
     Panel { columns: COLUMNS, rows }
@@ -1037,6 +1137,23 @@ fn calibration_panel(
 #[cfg(test)]
 mod calibration_tests {
     use super::*;
+
+    #[test]
+    fn indexes_fit_and_cover_all_rows() {
+        for page in [CONTROLS_PAGE, EXPERIMENTAL] {
+            let groups = categories(page);
+            assert!(groups.len() <= VISIBLE);
+            assert!(groups.iter().all(|(_, n)| *n > 0 && *n <= VISIBLE));
+            assert_eq!(category_panel(page, 0).rows.len(), 7 + VISIBLE + ABOUT_ROWS + EFFECT_ROWS);
+            let total: usize = groups.iter().map(|(_, n)| n).sum();
+            let expected = if page == CONTROLS_PAGE {
+                calibration::SETTINGS.len() + 10 + mnk::CONTROLS.len()
+            } else {
+                larp_game::settings::SETTINGS.iter().filter(|d| d.page == Page::Untested).count()
+            };
+            assert_eq!(total, expected);
+        }
+    }
 
     #[test]
     fn combined_tabs_fit_panel() {
@@ -1056,13 +1173,6 @@ mod calibration_tests {
         assert_eq!(browse(0, UP), Move(8));
         assert_eq!(browse(8, DOWN), Move(0));
         assert_eq!(browse(8, CONFIRM), Reset);
-        assert_eq!(browse(0, BACK), Close);
-        for key in [LEFT, PREV_PAGE] {
-            assert_eq!(browse(0, key), Page(CONTROLS_PAGE));
-        }
-        for key in [RIGHT, NEXT_PAGE] {
-            assert_eq!(browse(0, key), Page(0));
-        }
         assert_eq!(browse(0, CONFIRM), Edit(Some(5)));
         let edit = |value, act| calibration_action(0, Some(value), 5, act);
         for key in [UP, LEFT] {
@@ -1106,8 +1216,12 @@ mod calibration_tests {
 fn show(s: &mut State) {
     let page = s.menu.page;
     let mut previous = s.menu.slider.take();
-    calibration::set_monitor(page == CALIBRATION_PAGE);
-    if page == CALIBRATION_PAGE {
+    calibration::set_monitor(s.menu.section == Some(DEADZONE));
+    if page != 0 && s.menu.section.is_none() {
+        overlay::show(category_panel(page, s.menu.category[page]));
+        return;
+    }
+    if s.menu.section == Some(DEADZONE) {
         overlay::show(calibration_panel(
             s.menu.cursor[page], s.menu.edit, calibration::values(), calibration::sample(), s.menu.note.as_deref(),
         ));
@@ -1124,7 +1238,7 @@ fn show(s: &mut State) {
     rows.push(title_bar(page));
     let about_page = list.get(at).map_or_else(String::new, |&i| {
         let def = s.opts[i].def;
-        format!("{} / {} / {}", def.group().1, def.owner(), def.evidence())
+        format!("{} / {} / {}", s.menu.section.unwrap_or(def.group().1), def.owner(), def.evidence())
     });
     rows.push(row(
         Band::Plain,
@@ -1245,8 +1359,10 @@ fn show(s: &mut State) {
         "Left/Right adjust   Down reset   A/Enter save   B/Esc cancel"
     } else if s.menu.edit.is_some() {
         "Left/Right choose   A/Enter set   B/Esc cancel"
+    } else if page == EXPERIMENTAL {
+        "Up/Down move   Left/Right tab   A/Enter change   B/Esc back   F10 hide"
     } else {
-        "Up/Down move   Left/Right page   A/Enter change   B/Esc close   F10 hide"
+        "Up/Down move   Left/Right page   A/Enter change   B/Esc back   F10 hide"
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
     overlay::show(Panel {
@@ -1311,12 +1427,13 @@ mod tests {
                 let mut guard = state();
                 let s = guard.as_mut().unwrap();
                 s.live = true;
-                s.menu.page = 1;
-                let rows = on_page(s, 1);
+                s.menu.page = EXPERIMENTAL;
+                s.menu.section = Some("Water & Reflections");
+                let rows = on_page(s, EXPERIMENTAL);
                 let row = rows.iter()
                     .position(|&i| s.opts[i].def.key == "reflection_quality")
                     .unwrap();
-                s.menu.cursor[1] = row;
+                s.menu.cursor[EXPERIMENTAL] = row;
                 act_on(s, CONFIRM);
                 for &action in actions {
                     act_on(s, action);
