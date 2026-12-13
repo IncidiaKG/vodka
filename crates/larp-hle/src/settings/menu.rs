@@ -206,7 +206,7 @@ fn on_page(s: &State, page: usize) -> Vec<Option<usize>> {
     }
     let end = list.partition_point(|&i| s.opts[i].def.group().1 == "Display");
     let mut rows: Vec<_> = list.into_iter().map(Some).collect();
-    if page != EXPERIMENTAL {
+    if page != EXPERIMENTAL && end > 0 {
         rows.insert(end, None);
     }
     rows
@@ -1163,6 +1163,7 @@ mod calibration_tests {
 
     #[test]
     fn indexes_fit_and_cover_all_rows() {
+        assert!(!control_rows(GENERAL).iter().any(|r| matches!(r, ControlRow::PromptStyle)));
         for page in [CONTROLS_PAGE, EXPERIMENTAL] {
             let groups = categories(page);
             assert!(groups.len() <= VISIBLE);
