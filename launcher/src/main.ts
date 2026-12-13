@@ -1913,7 +1913,7 @@ async function refreshBindings(notify = false): Promise<void> {
   } finally {
     if (revision === bindingsRevision) {
       bindingsLoading = false
-      if (tab === 'Settings' && settingsTab === 'keybinds') drawSettingsTabContent()
+      if (tab === 'Settings' && (settingsTab === 'keybinds' || settingsTab === 'display')) drawSettingsTabContent()
     }
   }
 }
@@ -1955,7 +1955,7 @@ function persistBindings(label = t('Saved'), reset = false): Promise<void> {
     updateSyncPill()
     if (reset && revision === bindingsRevision) {
       bindingsLoading = false
-      if (tab === 'Settings' && settingsTab === 'keybinds') drawSettingsTabContent()
+      if (tab === 'Settings' && (settingsTab === 'keybinds' || settingsTab === 'display')) drawSettingsTabContent()
     }
   })
   return bindingsQueue
@@ -2103,6 +2103,19 @@ function renderBindingSwitch(key: keyof Bindings, label: string, description: st
     </div>`
 }
 
+function renderDisplayPrompts(): string {
+  if (!bindingsState) return bindingsError ? `<p class="setting-desc">${esc(bindingsError)}</p>` : ''
+  return `<div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-label-row"><span class="setting-label">${tx('On-Screen Button Prompts')}</span></div>
+            <p class="setting-desc">${tx('Shows PC keyboard key caps matching your bindings.ini, PlayStation symbols, or Xbox icons (applies on next launch).')}</p>
+          </div>
+          <div class="setting-control-cell">
+            ${renderChoices('kb-prompts', 'prompts', 'On-Screen Button Prompts', bindingsState.prompts, promptStyleOptions)}
+          </div>
+        </div>`
+}
+
 function renderKeybindsTab(): string {
   if (bindingsLoading && !bindingsState) {
     return `<div class="empty-state">${tx('Loading bindings.ini…')}</div>`
@@ -2245,16 +2258,6 @@ function renderKeybindsTab(): string {
         ${renderBindingSwitch('menuMouse', 'Menu & Map Mouse Cursor',
           'Enables hover selection, left/right click, wheel scroll, and map dragging with the mouse.')}
 
-        <div class="setting-row">
-          <div class="setting-info">
-            <div class="setting-label-row"><span class="setting-label">${tx('On-Screen Button Prompts')}</span></div>
-            <p class="setting-desc">${tx('Shows PC keyboard key caps matching your bindings.ini, PlayStation symbols, or Xbox icons (applies on next launch).')}</p>
-          </div>
-          <div class="setting-control-cell">
-            ${renderChoices('kb-prompts', 'prompts', 'On-Screen Button Prompts', b.prompts, promptStyleOptions)}
-          </div>
-        </div>
-
         ${renderBindingSwitch('nativeActions', 'Native PC Actions',
           'Use the game’s keyboard controls for driving and other actions.')}
 
@@ -2325,22 +2328,22 @@ function drawSettingsTabContent(): void {
     resetBtn.hidden = settingsTab === 'game'
   }
 
+  if ((settingsTab === 'display' || settingsTab === 'keybinds') && !bindingsState && !bindingsLoading && !bindingsError) {
+    void refreshBindings()
+  }
   if (settingsTab === 'display' || settingsTab === 'graphics' || settingsTab === 'upscaling') {
     const groups = settingsTab === 'display' ? ['Display']
       : settingsTab === 'upscaling' ? ['Upscaling & Frame Gen']
       : ['Graphics', 'Post-Processing & Screen Effects', 'World & Performance']
     const sections = groups.map((group, i) => `
       ${i ? `<h3 class="adv-section-title">${tx(group)}</h3>` : ''}
-      <div class="flat-rows">${fields(group).map(renderFieldByKey).join('')}</div>`).join('')
+      <div class="flat-rows">${fields(group).map(renderFieldByKey).join('')}${group === 'Display' ? renderDisplayPrompts() : ''}</div>`).join('')
     const setup = settingsTab === 'upscaling' ? renderUpscalingCallout() + renderDlssRuntimeCallouts() : ''
     replaceContent(host, setup + sections)
     return
   }
 
   if (settingsTab === 'keybinds') {
-    if (!bindingsState && !bindingsLoading && !bindingsError) {
-      void refreshBindings()
-    }
     replaceContent(host, renderKeybindsTab())
     return
   }
@@ -3523,6 +3526,10 @@ async function resetActiveSettingsTab(): Promise<void> {
   if (settingsTab === 'display') {
     tabLabel = 'Display'
     launchChanged = resetKeys(fields('Display'))
+    if (bindingsState && bindingsState.prompts !== 'auto') {
+      bindingsState.prompts = 'auto'
+      await persistBindings()
+    }
   } else if (settingsTab === 'graphics') {
     tabLabel = 'Graphics'
     launchChanged = resetKeys(['Graphics', 'Post-Processing & Screen Effects', 'World & Performance'].flatMap(fields))

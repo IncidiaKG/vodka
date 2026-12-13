@@ -129,7 +129,7 @@ fn control_rows(group: &str) -> Vec<ControlRow> {
     if group == GENERAL {
         return vec![
             AimSensitivity, StickSensitivity, InvertY, SprintMode, KeyboardDriving,
-            VehicleAutoCenter, NativeActions, WheelWeaponSwitch, PromptStyle, ResetDefaults,
+            VehicleAutoCenter, NativeActions, WheelWeaponSwitch, ResetDefaults,
         ];
     }
     let mut rows = Vec::new();
@@ -187,7 +187,8 @@ pub(super) struct Menu {
 
 /// The options of settings page `page`, by index into the state's: not one given
 /// at the launch alone.
-fn on_page(s: &State, page: usize) -> Vec<usize> {
+// None represents the bindings.ini prompt row outside the graphics registry.
+fn on_page(s: &State, page: usize) -> Vec<Option<usize>> {
     let mut list: Vec<_> = (0..s.opts.len())
         .filter(|&i| {
             let def = s.opts[i].def;
@@ -203,7 +204,12 @@ fn on_page(s: &State, page: usize) -> Vec<usize> {
     } else {
         list.sort_by_key(|&i| s.opts[i].def.group().0);
     }
-    list
+    let end = list.partition_point(|&i| s.opts[i].def.group().1 == "Display");
+    let mut rows: Vec<_> = list.into_iter().map(Some).collect();
+    if page != EXPERIMENTAL {
+        rows.insert(end, None);
+    }
+    rows
 }
 
 fn index(pick: Pick) -> usize {
@@ -535,12 +541,7 @@ fn apply_control_choice(s: &mut State, row: ControlRow, idx: usize) {
     });
 }
 
-fn act_on_controls(s: &mut State, act: u32) {
-    let list = control_rows(s.menu.section.unwrap_or(GENERAL));
-    let at = s.menu.cursor[CONTROLS_PAGE].min(list.len().saturating_sub(1));
-    let Some(&row) = list.get(at) else { return };
-    s.menu.note = None;
-
+fn edit_control(s: &mut State, row: ControlRow, act: u32) {
     if let Some(e) = s.menu.edit {
         let n = control_choice_count(row).max(1);
         if act & (UP | LEFT) != 0 {
@@ -556,11 +557,7 @@ fn act_on_controls(s: &mut State, act: u32) {
         return;
     }
 
-    if act & UP != 0 {
-        s.menu.cursor[CONTROLS_PAGE] = (at + list.len() - 1) % list.len();
-    } else if act & DOWN != 0 {
-        s.menu.cursor[CONTROLS_PAGE] = (at + 1) % list.len();
-    } else if act & CONFIRM != 0 {
+    if act & CONFIRM != 0 {
         if !mnk::enabled() {
             s.menu.note = Some("Mouse & Keyboard inactive (check Enabled=1 or bindings.ini syntax).".to_owned());
             return;
@@ -582,7 +579,23 @@ fn act_on_controls(s: &mut State, act: u32) {
             _ => s.menu.edit = Some(control_current_idx(row)),
         }
     }
+}
 
+fn act_on_controls(s: &mut State, act: u32) {
+    let list = control_rows(s.menu.section.unwrap_or(GENERAL));
+    let at = s.menu.cursor[CONTROLS_PAGE].min(list.len().saturating_sub(1));
+    let Some(&row) = list.get(at) else { return };
+    s.menu.note = None;
+
+    if s.menu.edit.is_some() || act & CONFIRM != 0 {
+        edit_control(s, row, act);
+        return;
+    }
+    if act & UP != 0 {
+        s.menu.cursor[CONTROLS_PAGE] = (at + list.len() - 1) % list.len();
+    } else if act & DOWN != 0 {
+        s.menu.cursor[CONTROLS_PAGE] = (at + 1) % list.len();
+    }
     let page = s.menu.page;
     let at = s.menu.cursor[page];
     let top = &mut s.menu.top[page];
@@ -701,9 +714,14 @@ fn act_on(s: &mut State, act: u32) {
     }
     let list = on_page(s, page);
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
-    let Some(&o) = list.get(at) else { return };
+    let Some(&item) = list.get(at) else { return };
     s.menu.note = None;
+    if item.is_none() && (s.menu.edit.is_some() || act & CONFIRM != 0) {
+        edit_control(s, ControlRow::PromptStyle, act);
+        return;
+    }
     if let Some(e) = s.menu.edit {
+        let Some(o) = item else { return };
         let def = s.opts[o].def;
         if def.target == Target::FirstPersonFov {
             fov::adjust(s, o, e, act);
@@ -729,6 +747,7 @@ fn act_on(s: &mut State, act: u32) {
     } else if act & DOWN != 0 {
         s.menu.cursor[page] = (at + 1) % list.len();
     } else if act & CONFIRM != 0 {
+        let Some(o) = item else { return };
         match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
             Some(var) => {
                 s.menu.note = Some(format!(
@@ -921,9 +940,9 @@ fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'sta
         ),
         ControlRow::PromptStyle => (
             "Button prompts",
-            mnk::prompt_mode().as_str().to_owned(),
+            control_choice_text(r, control_current_idx(r)),
             "next start",
-            "On-screen icon style: auto (PC key caps with bindings.ini), keys, xbox, or playstation.",
+            "Auto follows the last input device: PC keys, Xbox or PlayStation. XInput uses Xbox icons.",
         ),
         ControlRow::Bind(i) => {
             let m = mnk::CONTROLS[i];
@@ -936,6 +955,28 @@ fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'sta
             "Restore all default Mouse & Keyboard settings and bindings in bindings.ini.",
         ),
     }
+}
+
+fn control_line(s: &State, item: ControlRow, selected: bool) -> Row {
+    let (label, value, when, _) = control_row_view(item);
+    let label_tone = if selected { Tone::Heading } else { Tone::Text };
+    let when_tone = match when {
+        "next start" => Tone::Later,
+        "rebind" => Tone::Dim,
+        _ => Tone::Now,
+    };
+    let mut spans = vec![span(LABEL_AT, label, label_tone)];
+    if selected && s.menu.rebind.is_some() {
+        spans.push(span(VALUE_AT, "[ Press key... ]", Tone::Later));
+        spans.push(span(WHEN_AT, "listening", Tone::Later));
+    } else if let Some(e) = s.menu.edit.filter(|_| selected) {
+        spans.push(span(VALUE_AT, format!("< {} >", control_choice_text(item, e)), Tone::Value));
+        spans.push(span(WHEN_AT, when, when_tone));
+    } else {
+        spans.push(span(VALUE_AT, value, Tone::Value));
+        spans.push(span(WHEN_AT, when, when_tone));
+    }
+    row(if selected { Band::Selected } else { Band::Plain }, spans)
 }
 
 fn show_controls(s: &State) {
@@ -959,25 +1000,7 @@ fn show_controls(s: &State) {
             continue;
         };
         let selected = top + slot == at;
-        let (label, value, when, _) = control_row_view(item);
-        let label_tone = if selected { Tone::Heading } else { Tone::Text };
-        let when_tone = match when {
-            "next start" => Tone::Later,
-            "rebind" => Tone::Dim,
-            _ => Tone::Now,
-        };
-        let mut spans = vec![span(LABEL_AT, label, label_tone)];
-        if selected && s.menu.rebind.is_some() {
-            spans.push(span(VALUE_AT, "[ Press key... ]", Tone::Later));
-            spans.push(span(WHEN_AT, "listening", Tone::Later));
-        } else if let Some(e) = s.menu.edit.filter(|_| selected) {
-            spans.push(span(VALUE_AT, format!("< {} >", control_choice_text(item, e)), Tone::Value));
-            spans.push(span(WHEN_AT, when, when_tone));
-        } else {
-            spans.push(span(VALUE_AT, value, Tone::Value));
-            spans.push(span(WHEN_AT, when, when_tone));
-        }
-        rows.push(row(if selected { Band::Selected } else { Band::Plain }, spans));
+        rows.push(control_line(s, item, selected));
     }
 
     rows.push(rule());
@@ -1147,7 +1170,7 @@ mod calibration_tests {
             assert_eq!(category_panel(page, 0).rows.len(), 7 + VISIBLE + ABOUT_ROWS + EFFECT_ROWS);
             let total: usize = groups.iter().map(|(_, n)| n).sum();
             let expected = if page == CONTROLS_PAGE {
-                calibration::SETTINGS.len() + 10 + mnk::CONTROLS.len()
+                calibration::SETTINGS.len() + 9 + mnk::CONTROLS.len()
             } else {
                 larp_game::settings::SETTINGS.iter().filter(|d| d.page == Page::Untested).count()
             };
@@ -1236,7 +1259,7 @@ fn show(s: &mut State) {
     let top = s.menu.top[page];
     let mut rows = Vec::new();
     rows.push(title_bar(page));
-    let about_page = list.get(at).map_or_else(String::new, |&i| {
+    let about_page = list.get(at).copied().flatten().map_or_else(|| "Display / bindings.ini".to_owned(), |i| {
         let def = s.opts[i].def;
         format!("{} / {} / {}", s.menu.section.unwrap_or(def.group().1), def.owner(), def.evidence())
     });
@@ -1249,12 +1272,16 @@ fn show(s: &mut State) {
     ));
     rows.push(rule());
     for slot in 0..VISIBLE {
-        let Some(&o) = list.get(top + slot) else {
+        let Some(&item) = list.get(top + slot) else {
             rows.push(row(Band::Plain, Vec::new()));
             continue;
         };
-        let opt = &s.opts[o];
         let selected = top + slot == at;
+        let Some(o) = item else {
+            rows.push(control_line(s, ControlRow::PromptStyle, selected));
+            continue;
+        };
+        let opt = &s.opts[o];
         if opt.def.target == Target::FirstPersonFov {
             let edit = s.menu.edit.filter(|_| selected);
             rows.push(fov::row(opt, selected, edit));
@@ -1295,8 +1322,8 @@ fn show(s: &mut State) {
         ));
     }
     rows.push(rule());
-    let selected = list.get(at).map(|&o| &s.opts[o]);
-    let mut about = selected.map_or_else(Vec::new, |o| wrap(o.def.about, (COLUMNS - 2) as usize));
+    let selected = list.get(at).copied().flatten().map(|o| &s.opts[o]);
+    let mut about = wrap(selected.map_or_else(|| control_row_view(ControlRow::PromptStyle).3, |o| o.def.about), (COLUMNS - 2) as usize);
     about.resize(ABOUT_ROWS, String::new());
     for line in about.into_iter().take(ABOUT_ROWS) {
         rows.push(row(Band::Plain, vec![span(1, line, Tone::Text)]));
@@ -1334,7 +1361,7 @@ fn show(s: &mut State) {
                 (hint, tone, running)
             }
         },
-        None => (String::new(), Tone::Dim, String::new()),
+        None => ("Changes apply on next launch.".to_owned(), Tone::Later, String::new()),
     };
     let mut effect = wrap(&effect, (COLUMNS - 2) as usize);
     effect.resize(EFFECT_ROWS, String::new());
@@ -1431,7 +1458,7 @@ mod tests {
                 s.menu.section = Some("Water & Reflections");
                 let rows = on_page(s, EXPERIMENTAL);
                 let row = rows.iter()
-                    .position(|&i| s.opts[i].def.key == "reflection_quality")
+                    .position(|&i| i.is_some_and(|o| s.opts[o].def.key == "reflection_quality"))
                     .unwrap();
                 s.menu.cursor[EXPERIMENTAL] = row;
                 act_on(s, CONFIRM);
@@ -1439,7 +1466,7 @@ mod tests {
                     act_on(s, action);
                 }
                 act_on(s, CONFIRM);
-                let opt = &s.opts[rows[row]];
+                let opt = &s.opts[rows[row].unwrap()];
                 assert_eq!(when_text(opt.when(s.live)).0, "next start");
                 assert_ne!(opt.wanted, opt.running);
                 assert_eq!(opt.queued, None);

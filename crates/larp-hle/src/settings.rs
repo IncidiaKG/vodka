@@ -1247,7 +1247,7 @@ mod tests {
             .position(|s| s.target == Target::PanelScale)
             .unwrap();
         press(TOGGLE);
-        for _ in 0..row {
+        for _ in 0..=row { // Display also includes the bindings.ini prompt row.
             press(DOWN);
         }
         if case == "50" {
