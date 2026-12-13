@@ -131,9 +131,9 @@ impl Preferences {
         Ok(())
     }
 
-    fn adjust(&self, index: usize, delta: i8) -> io::Result<()> {
+    fn set(&self, index: usize, value: u8) -> io::Result<()> {
         self.change(|values| {
-            values[index] = values[index].saturating_add_signed(delta).min(SETTINGS[index].max);
+            values[index] = value.min(SETTINGS[index].max);
         })
     }
 }
@@ -148,8 +148,8 @@ static PREFERENCES: LazyLock<Preferences> = LazyLock::new(|| {
 
 pub(crate) fn values() -> Values { PREFERENCES.values() }
 
-pub(crate) fn adjust(index: usize, delta: i8) -> io::Result<()> {
-    PREFERENCES.adjust(index, delta)
+pub(crate) fn set(index: usize, value: u8) -> io::Result<()> {
+    PREFERENCES.set(index, value)
 }
 
 pub(crate) fn reset() -> io::Result<()> {
@@ -378,10 +378,12 @@ mod tests {
         let other = root.join("settings.ini");
         std::fs::write(&other, "existing game settings").unwrap();
         let p = Preferences::open(Some(config.clone()));
-        p.adjust(0, 100).unwrap();
-        p.adjust(0, -1).unwrap();
-        p.adjust(3, 10).unwrap();
-        p.adjust(6, -1).unwrap();
+        assert_eq!(p.values(), [0; 8]);
+        p.set(0, 100).unwrap();
+        assert_eq!(p.values()[0], 40);
+        p.set(0, 39).unwrap();
+        p.set(3, 10).unwrap();
+        p.set(6, 0).unwrap();
         assert_eq!(p.values(), [39, 0, 0, 10, 0, 0, 0, 0]);
         let reopened = Preferences::open(Some(config.clone()));
         assert_eq!(reopened.values(), p.values());
@@ -394,7 +396,7 @@ mod tests {
     #[test]
     fn failed_calibration_write_does_not_change_live_values() {
         let p = Preferences::open(None);
-        assert!(p.adjust(0, 1).is_err());
+        assert!(p.set(0, 1).is_err());
         assert_eq!(p.values(), Values::default());
     }
 

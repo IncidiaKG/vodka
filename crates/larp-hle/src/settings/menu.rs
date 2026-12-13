@@ -547,42 +547,63 @@ enum CalibrationAction {
     Close,
     Page(usize),
     Move(usize),
-    Adjust(i8),
+    Edit(Option<usize>),
+    Save(u8),
     Reset,
     Ignore,
 }
 
-fn calibration_action(at: usize, act: u32) -> CalibrationAction {
+fn calibration_action(at: usize, edit: Option<usize>, current: u8, act: u32) -> CalibrationAction {
+    use CalibrationAction::*;
     let reset = calibration::SETTINGS.len();
+    if let Some(value) = edit {
+        return if act & BACK != 0 {
+            Edit(None)
+        } else if act & CONFIRM != 0 {
+            Save(value as u8)
+        } else if act & (UP | LEFT) != 0 {
+            Edit(Some(value.saturating_sub(1)))
+        } else if act & (DOWN | RIGHT) != 0 {
+            Edit(Some((value + 1).min(calibration::SETTINGS[at].max as usize)))
+        } else {
+            Ignore
+        };
+    }
     if act & BACK != 0 {
-        CalibrationAction::Close
-    } else if act & PREV_PAGE != 0 {
-        CalibrationAction::Page(CALIBRATION_PAGE - 1)
-    } else if act & NEXT_PAGE != 0 {
-        CalibrationAction::Page(0)
+        Close
+    } else if act & (LEFT | PREV_PAGE) != 0 {
+        Page(CONTROLS_PAGE)
+    } else if act & (RIGHT | NEXT_PAGE) != 0 {
+        Page(0)
     } else if act & UP != 0 {
-        CalibrationAction::Move((at + reset) % (reset + 1))
+        Move((at + reset) % (reset + 1))
     } else if act & DOWN != 0 {
-        CalibrationAction::Move((at + 1) % (reset + 1))
-    } else if at < reset && act & LEFT != 0 {
-        CalibrationAction::Adjust(-1)
-    } else if at < reset && act & RIGHT != 0 {
-        CalibrationAction::Adjust(1)
-    } else if at == reset && act & CONFIRM != 0 {
-        CalibrationAction::Reset
+        Move((at + 1) % (reset + 1))
+    } else if act & CONFIRM != 0 {
+        if at == reset { Reset } else { Edit(Some(current as usize)) }
     } else {
-        CalibrationAction::Ignore
+        Ignore
     }
 }
 
 fn act_on_calibration(s: &mut State, act: u32) {
     let at = s.menu.cursor[CALIBRATION_PAGE];
     s.menu.note = None;
-    let result = match calibration_action(at, act) {
+    let current = calibration::values().get(at).copied().unwrap_or_default();
+    let result = match calibration_action(at, s.menu.edit, current, act) {
         CalibrationAction::Close => return close(s),
         CalibrationAction::Page(page) => { s.menu.page = page; return; }
         CalibrationAction::Move(at) => { s.menu.cursor[CALIBRATION_PAGE] = at; return; }
-        CalibrationAction::Adjust(delta) => calibration::adjust(at, delta),
+        CalibrationAction::Edit(edit) => {
+            s.menu.edit = edit;
+            s.menu.repeat = None;
+            return;
+        }
+        CalibrationAction::Save(value) => {
+            s.menu.edit = None;
+            s.menu.repeat = None;
+            calibration::set(at, value)
+        }
         CalibrationAction::Reset => calibration::reset(),
         CalibrationAction::Ignore => return,
     };
@@ -937,24 +958,37 @@ fn show_controls(s: &State) {
 
 fn calibration_panel(
     at: usize,
+    edit: Option<usize>,
     values: [u8; calibration::SETTINGS.len()],
     sample: Option<calibration::Sample>,
     note: Option<&str>,
 ) -> Panel {
-    let mut rows = vec![title_bar(CALIBRATION_PAGE), rule()];
+    let mut rows = vec![
+        title_bar(CALIBRATION_PAGE),
+        row(Band::Plain, vec![
+            span(1, "Use the D-pad or arrows. Move both sticks to test.", Tone::Dim),
+            span(WHEN_AT + 6, format!("{}/{}", at + 1, values.len() + 1), Tone::Dim),
+        ]),
+        rule(),
+    ];
     for (i, (setting, value)) in calibration::SETTINGS.iter().zip(values).enumerate() {
         let (band, tone) = if i == at { (Band::Selected, Tone::Heading) } else { (Band::Plain, Tone::Text) };
         rows.push(row(band, vec![
             span(LABEL_AT, setting.label, tone),
-            span(VALUE_AT, format!("{value}%"), Tone::Value),
-            span(WHEN_AT, format!("0–{}%", setting.max), Tone::Dim),
+            span(VALUE_AT, match edit.filter(|_| i == at) {
+                Some(e) => format!("< {e}% >"),
+                None => format!("{value}%"),
+            }, Tone::Value),
+            span(WHEN_AT, format!("0-{}%", setting.max), Tone::Dim),
         ]));
     }
     rows.push(row(
         if at == calibration::SETTINGS.len() { Band::Selected } else { Band::Plain },
         vec![span(LABEL_AT, "Reset deadzones to zero", Tone::Text), span(VALUE_AT, "A / Enter", Tone::Value)],
     ));
+    rows.resize_with(3 + VISIBLE, || row(Band::Plain, Vec::new()));
     rows.push(rule());
+    let readings_start = rows.len();
     if let Some(reading) = sample {
         rows.push(row(Band::Plain, vec![
             span(LABEL_AT, reading.slot.map_or_else(
@@ -975,13 +1009,16 @@ fn calibration_panel(
     } else {
         rows.push(row(Band::Plain, vec![span(LABEL_AT, "No physical controller detected.", Tone::Dim)]));
     }
+    rows.resize_with(readings_start + ABOUT_ROWS + EFFECT_ROWS, || row(Band::Plain, Vec::new()));
+    let status = note.unwrap_or("Corrected readings use saved deadzones. Confirm to apply and save.");
+    rows.push(row(Band::Plain, vec![span(1, status.chars().take((COLUMNS - 2) as usize).collect::<String>(), Tone::Later)]));
     rows.push(rule());
-    for line in wrap(note.unwrap_or("Deadzone changes apply immediately and are saved for future releases."), (COLUMNS - 2) as usize) {
-        rows.push(row(Band::Plain, vec![span(1, line, Tone::Text)]));
-    }
-    rows.push(row(Band::Plain, vec![
-        span(1, "D-pad/arrows edit   LB/RB or Tab change page   B/Esc or F10 close", Tone::Dim),
-    ]));
+    let hints = if edit.is_some() {
+        "Left/Right choose   A/Enter set   B/Esc cancel"
+    } else {
+        "Up/Down move   Left/Right tab   A/Enter change   B/Esc close   F10 hide"
+    };
+    rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
     Panel { columns: COLUMNS, rows }
 }
 
@@ -990,22 +1027,37 @@ mod calibration_tests {
     use super::*;
 
     #[test]
-    fn calibration_menu_navigation_and_reset_are_independent() {
-        assert_eq!(CALIBRATION_PAGE + 1, PAGE_COUNT);
-        assert_eq!(calibration_action(0, UP), CalibrationAction::Move(8));
-        assert_eq!(calibration_action(8, DOWN), CalibrationAction::Move(0));
-        assert_eq!(calibration_action(7, RIGHT), CalibrationAction::Adjust(1));
-        assert_eq!(calibration_action(0, LEFT), CalibrationAction::Adjust(-1));
-        assert_eq!(calibration_action(7, CONFIRM), CalibrationAction::Ignore);
-        assert_eq!(calibration_action(8, CONFIRM), CalibrationAction::Reset);
-        assert_eq!(calibration_action(8, PREV_PAGE), CalibrationAction::Page(CONTROLS_PAGE));
-        assert_eq!(calibration_action(0, NEXT_PAGE), CalibrationAction::Page(0));
-        assert_eq!(calibration_action(0, BACK), CalibrationAction::Close);
+    fn calibration_menu_navigation_and_editing() {
+        use CalibrationAction::*;
+        let browse = |at, act| calibration_action(at, None, 5, act);
+        assert_eq!(browse(0, UP), Move(8));
+        assert_eq!(browse(8, DOWN), Move(0));
+        assert_eq!(browse(8, CONFIRM), Reset);
+        assert_eq!(browse(0, BACK), Close);
+        for key in [LEFT, PREV_PAGE] {
+            assert_eq!(browse(0, key), Page(CONTROLS_PAGE));
+        }
+        for key in [RIGHT, NEXT_PAGE] {
+            assert_eq!(browse(0, key), Page(0));
+        }
+        assert_eq!(browse(0, CONFIRM), Edit(Some(5)));
+        let edit = |value, act| calibration_action(0, Some(value), 5, act);
+        for key in [UP, LEFT] {
+            assert_eq!(edit(5, key), Edit(Some(4)));
+            assert_eq!(edit(0, key), Edit(Some(0)));
+        }
+        for key in [DOWN, RIGHT] {
+            assert_eq!(edit(5, key), Edit(Some(6)));
+            assert_eq!(edit(40, key), Edit(Some(40)));
+        }
+        assert_eq!(edit(6, NEXT_PAGE), Ignore);
+        assert_eq!(edit(6, BACK), Edit(None));
+        assert_eq!(edit(6, CONFIRM), Save(6));
     }
 
     #[test]
     fn calibration_menu_renders_all_controls_and_live_physical_readings() {
-        let panel = calibration_panel(4, [1, 2, 3, 4, 5, 6, 7, 8], Some(calibration::Sample {
+        let panel = calibration_panel(4, None, [1, 2, 3, 4, 5, 6, 7, 8], Some(calibration::Sample {
             slot: Some(1), raw: [50, -30, 20, -10, 9, 0], corrected: [43, -26, 13, -7, 4, 0],
         }), None);
         let text: Vec<_> = panel.rows.iter().flat_map(|row| row.spans.iter().map(|s| s.text.as_str())).collect();
@@ -1016,7 +1068,12 @@ mod calibration_tests {
         assert!(text.contains(&"Controller 2 (%)"));
         assert!(text.contains(&"Raw") && text.contains(&"Corrected"));
         assert!(text.contains(&" +50 /  -30") && text.contains(&" +43 /  -26"));
-        let empty = calibration_panel(0, [0; 8], None, None);
+        let empty = calibration_panel(0, Some(7), [0; 8], None, Some(&"x".repeat(200)));
+        for view in [&panel, &empty] {
+            assert_eq!(view.columns, COLUMNS);
+            assert_eq!(view.rows.len(), 3 + VISIBLE + 1 + ABOUT_ROWS + EFFECT_ROWS + 3);
+        }
+        assert_eq!(empty.rows[3].spans[1].text, "< 7% >");
         assert!(empty.rows.iter().flat_map(|row| &row.spans)
             .any(|span| span.text == "No physical controller detected."));
     }
@@ -1029,7 +1086,7 @@ fn show(s: &mut State) {
     calibration::set_monitor(page == CALIBRATION_PAGE);
     if page == CALIBRATION_PAGE {
         overlay::show(calibration_panel(
-            s.menu.cursor[page], calibration::values(), calibration::sample(), s.menu.note.as_deref(),
+            s.menu.cursor[page], s.menu.edit, calibration::values(), calibration::sample(), s.menu.note.as_deref(),
         ));
         return;
     }
