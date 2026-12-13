@@ -1,6 +1,21 @@
 // Full Korean (ko) launcher translations for VODKA.
 // English source text is the fallback and the lookup key. Keep numbered placeholders ({0}, {1}, ...) intact.
 export default {
+  "Native requested \u00b7 Quality predicted": "네이티브 요청 · 품질 예상",
+  "Choose how the image is reconstructed.": "이미지 재구성 방식을 선택합니다.",
+  "Rendered FPS cap": "렌더링 FPS 제한",
+  "Before frame generation.": "프레임 생성 전 기준입니다.",
+  "Next launch": "다음 실행",
+  "Renderer reset": "렌더러 재설정",
+  "Unverified": "미검증",
+  "Live request": "실시간 요청",
+  "Modified only": "변경된 항목만",
+  "Native effects and live safety are unverified.": "기본 효과와 게임 중 변경의 안전성을 검증하지 않았습니다.",
+  "Upscaling": "업스케일링",
+  "Estimated input size. Check F9 during play.": "예상 입력 크기입니다. 게임 중 F9로 확인하세요.",
+  "Reduces detail on streamed textures only.": "스트리밍 텍스처의 세부 묘사만 낮춥니다.",
+  "Streamed texture detail": "스트리밍 텍스처 세부 묘사",
+  "DLSS / FSR": "DLSS / FSR",
   "Aircraft Pitch Forward": "기수 내리기",
   "Lower the nose. Bind both pitch directions to use forward/back for throttle.": "기수를 내립니다. 두 피치 방향에 모두 키를 지정하면 전진과 후진 키로 추력을 조절합니다.",
   "Aircraft Pitch Back": "기수 올리기",

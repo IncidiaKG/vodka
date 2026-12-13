@@ -10,10 +10,10 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { open } from '@tauri-apps/plugin-dialog'
 import {
   advancedEngineFields,
+  groupFields,
+  generationLimit,
   allowsNative,
   renderDimensions,
-  advancedGroup,
-  advancedGroups,
   advancedOverrideFields,
   autoCenterOptions,
   automaticSwitchOptions,
@@ -22,7 +22,6 @@ import {
   gameTabLaunchFields,
   dualsenseFields,
   gameTabPathKeys,
-  graphicsTabFields,
   fovSlider, fovSetting,
   icons,
   isBinarySwitchDef,
@@ -30,14 +29,11 @@ import {
   launchFields,
   pathFields,
   pathsReady,
-  postfxFields,
-  worldFields,
   promptStyleOptions,
   runtimeHighlights,
   segmentedTitleControls,
   settingsTabs,
   sprintModeOptions,
-  upscalingTabFields,
   type LaunchFieldMeta,
   type SegmentedOption,
 } from './controls'
@@ -183,8 +179,9 @@ let logLines: StoredLogLine[] = []
 let logFilter: LogFilter = 'all'
 let autoScroll = true
 let search = ''
-let settingsTab: SettingsTab = 'graphics'
-let untestedOpen = false
+let settingsTab: SettingsTab = 'display'
+let modifiedOnly = false
+const expandedGroups = new Set<string>()
 let paletteOpen = false
 let tokensOpen = false
 let colorSaveTimer: number | undefined
@@ -274,8 +271,9 @@ function selectedRuntimes() {
 
 function frameGenerationOptions(): SegmentedOption[] {
   const gen = settingValue('frame_generator')
-  const xessNonIntel = gen === 'xess' && !isIntelGpu()
-  const fsrOnly2x = gen === 'fsr' || (!isNvidiaGpu() && gen === 'default')
+  const limit = generationLimit(gen, isNvidiaGpu(), isIntelGpu())
+  const xessNonIntel = limit === 'xess'
+  const fsrOnly2x = limit === 'fsr'
   if (!xessNonIntel && !fsrOnly2x) return segmentedTitleControls.frame_generation
   const reason = fsrOnly2x
     ? 'FSR Frame Generation supports 2× only.'
@@ -418,6 +416,9 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   if (!isNvidiaGpu() && ['dlssPreset', 'dlssInt8', 'ray_reconstruction', 'reflex', 'mfgUnlocker', 'useMfgUnlocker'].includes(key)) {
     return { disabled: true, offHint: t('DLSS needs an RTX card. FSR works on most GPUs.') }
   }
+  if (key === 'upscaler_sharpening' && up === 'xess') {
+    return { disabled: true, offHint: t('DLSS / FSR') }
+  }
   if (key === 'upscaler_mode' || key === 'upscaler_sharpening') {
     if (up === 'off') return { disabled: true, offHint: t('Choose DLSS, FSR or XeSS to adjust this.') }
   }
@@ -427,8 +428,8 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
     }
   }
   if (key === 'upscaler_sharpener') {
-    if (up === 'off' || up === 'fsr' || up === 'xess') {
-      return { disabled: true, offHint: t('Only when Upscaler is set to DLSS or Auto (FSR/XeSS handle sharpening).') }
+    if (!isNvidiaGpu() || up === 'off' || up === 'fsr' || up === 'xess') {
+      return { disabled: true, offHint: t('Only when Upscaler is set to DLSS or Auto.') }
     }
     const sharp = settingValue('upscaler_sharpening')
     if (sharp === 'off') {
@@ -675,17 +676,11 @@ function saveTitleSetting(key: string, nextValue: string, label?: string, deboun
   else values[key] = nextValue
   pendingSettingWrites[key] = nextValue
 
-  // Clamp 3x/4x down to 2x when switching to a generator that caps this GPU at 2x.
-  if (key === 'frame_generator' && (nextValue === 'fsr' || (nextValue === 'xess' && !isIntelGpu()))) {
-    const fg = settingValue('frame_generation')
-    if (fg === '3x' || fg === '4x') {
-      values.frame_generation = '2x'
-      pendingSettingWrites.frame_generation = '2x'
-    }
-  }
-
+  // The saved multiplier belongs to the player even on a different GPU.
   const readable = label ?? definitions.get(key)?.label ?? key
-  const valLabel = key === 'upscaler' && nextValue === 'off' ? t('Game Default (TAAU)')
+  const option = segmentedTitleControls[key]?.find(o => o.value === nextValue || o.matches?.includes(nextValue))
+  const valLabel = option ? t(option.label)
+    : titleSwitchOff[key] && nextValue === 'default' ? t('Off')
     : nextValue === 'default' ? t('Auto') : formatChoiceLabel(nextValue)
   const flashMsg = `${t(readable)}: ${t(valLabel)}`
 
@@ -939,8 +934,8 @@ function renderSegmentedHtml(
 ): string {
   const label = kind === 'setting' ? definitions.get(key)?.label : launchFields.find(f => f.key === key)?.label
   if (!isNvidiaGpu() && (key === 'upscaler' || key === 'frame_generator')) {
-    options = options.filter(option => option.value !== 'dlss')
-    if (current === 'dlss') current = 'default'
+    options = options.map(option => option.value === 'dlss'
+      ? { ...option, disabled: true, title: t('DLSS needs an RTX card. FSR works on most GPUs.') } : option)
   }
   return renderChoices(kind, key, label ?? key, current, options, disabled)
 }
@@ -1033,8 +1028,8 @@ function renderUpscalerModeSelectHtml(id: string, disabled = false): string {
   const backend = settingValue('upscaler')
   const opts = ['default', ...choices].map(mode => {
     const label = mode === 'default' ? t('Auto') : formatChoiceLabel(mode)
-    const size = renderDimensions(profile, resolution, mode, backend, isNvidiaGpu())
-    return [mode, size ? `${label} · \u2066${size}\u2069` : label]
+    const size = config.launch.ultrawide ? '' : renderDimensions(profile, resolution, mode, backend, isNvidiaGpu())
+    return [mode, size ? `${label} · ≈\u2066${size}\u2069` : label]
   })
   return `
     <div class="select-wrap">
@@ -1301,8 +1296,8 @@ function renderQuickGraphicsInner(): string {
       ${row(
         t('Upscaler'),
         displayChoice('upscaler_mode') !== settingValue('upscaler_mode') && up !== 'off'
-          ? t('DLAA is unavailable with these settings. Using Quality.')
-          : t('Boosts FPS by rendering fewer pixels.'),
+          ? t('Native requested · Quality predicted')
+          : t('Choose how the image is reconstructed.'),
         renderSegmentedHtml('setting', 'upscaler', up, segmentedTitleControls.upscaler) +
           renderUpscalerModeSelectHtml('quick-upscaler-mode', up === 'off'),
       )}
@@ -1317,8 +1312,8 @@ function renderQuickGraphicsInner(): string {
           renderSegmentedHtml('setting', 'frame_generator', gen, segmentedTitleControls.frame_generator, fgOff),
       )}
       ${row(
-        t('FPS cap'),
-        t('Highest frame rate the game runs at.'),
+        t('Rendered FPS cap'),
+        t('Before frame generation.'),
         renderSegmentedHtml('setting', 'frame_rate', settingValue('frame_rate'), segmentedTitleControls.frame_rate),
       )}
     </div>
@@ -1421,7 +1416,7 @@ function renderPlay(): string {
       <section class="quick-card" aria-label="${tx('Quick graphics settings')}">
         <div class="section-head">
           <h2 class="section-title">${tx('Quick settings')}</h2>
-          <button type="button" class="link-btn" data-jump-settings="graphics">
+          <button type="button" class="link-btn" data-jump-settings="display">
             <span>${tx('All settings')}</span>${icons.arrowRight}
           </button>
         </div>
@@ -1436,15 +1431,27 @@ function renderPlay(): string {
  * SETTINGS VIEW (Downhill Revived Style: Clean Tabs, Flat Rows, Auto-Save)
  * ============================================================================ */
 
+function timingLabel(def: Definition): string {
+  if (def.timing === 'start' || (def.xessStartup && settingValue('frame_generator') === 'xess')) {
+    return t('Next launch')
+  }
+  if (def.timing === 'reset') return 'F10 · ' + t('Renderer reset')
+  return def.advanced ? t('Unverified') : 'F10 · ' + t('Live request')
+}
+
 function renderTitleSettingRow(def: Definition): string {
   const isRes = def.launchOnly && def.key === 'resolution'
   const current = isRes ? config.launch.resolution : displayChoice(def.key)
   const modified = isRes ? isLaunchModified('resolution') : isTitleModified(def.key)
   const dim = getFieldDimState(def.key)
   const id = 'setting-' + def.key
+  const limited = def.key === 'frame_generation' && ['3x', '4x'].includes(current)
+    && generationLimit(settingValue('frame_generator'), isNvidiaGpu(), isIntelGpu())
   const desc = dim.disabled && dim.offHint ? dim.offHint
-    : def.key === 'upscaler_mode' && isSeriesS() && !nativeAvailable()
-      ? 'Series S DLAA requires DLSS and a resolution up to 2560×1440.'
+    : current === 'dlss' && !isNvidiaGpu() ? t('DLSS needs an RTX card. FSR works on most GPUs.')
+    : limited ? frameGenerationOptions().find(o => o.value === current)?.title ?? ''
+    : def.key === 'upscaler_mode' && current !== settingValue(def.key)
+      ? 'Native requested · Quality predicted'
       : friendlyDescriptions[def.key] ?? def.description
 
   let controlHtml = ''
@@ -1498,13 +1505,14 @@ function renderTitleSettingRow(def: Definition): string {
             ? `<span class="setting-label">${tx(def.label)}</span>`
             : `<label class="setting-label" for="${id}">${tx(def.label)}</label>`}
           <span class="mod-dot" title="${esc(t('Modified from default'))}"></span>
+          <span class="apply-note">${def.evidence === 'Experimental' ? tx('Experimental') + ' · ' : ''}${esc(timingLabel(def))}</span>
         </div>
-        ${def.advanced ? '' : '<p class="setting-desc">' + tx(desc) + '</p>'}
+        ${def.advanced ? '<code class="setting-desc">' + esc(def.key) + '</code>' : '<p class="setting-desc">' + tx(desc) + '</p>'}
       </div>
       <div class="${cellClass}">
         <button type="button" class="btn sm icon-only ghost revert-btn"
           data-revert-kind="${isRes ? 'option' : 'setting'}" data-revert-key="${esc(def.key)}"
-          title="${tx('Reset {0}', t(def.label))}" aria-label="${tx('Reset {0}', t(def.label))}"${dim.disabled ? ' disabled' : ''}>${icons.revert}</button>
+          title="${tx('Reset {0}', t(def.label))}" aria-label="${tx('Reset {0}', t(def.label))}">${icons.revert}</button>
         ${controlHtml}
       </div>
     </div>`
@@ -1521,6 +1529,8 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
   const val = config.launch[field.key]
   const modified = isLaunchModified(field.key)
   const dim = getFieldDimState(field.key)
+  const controller = /^ds[A-Z]/.test(field.key)
+  const launchOnly = !controller && !['prepareMode', 'autoMinimize', 'gameLanguage', 'skipIntro'].includes(field.key)
 
   let desc = dim.disabled && dim.offHint ? dim.offHint : field.description
   let extraAction = ''
@@ -1562,7 +1572,7 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
           </div>
           <button type="button" class="btn sm icon-only ghost revert-btn"
             data-revert-kind="option" data-revert-key="${esc(field.key)}"
-            title="${tx('Clear {0}', t(field.label))}" aria-label="${tx('Clear {0}', t(field.label))}">${icons.revert}</button>
+            title="${tx('Clear {0}', t(field.label))}" aria-label="${tx('Clear {0}', t(field.label))}"${dim.disabled && controller ? ' disabled' : ''}>${icons.revert}</button>
         </div>
         <div class="path-input-group">
           <input class="input" id="${id}" data-path="mfgUnlocker" spellcheck="false"
@@ -1617,13 +1627,14 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
             ? `<span class="setting-label">${tx(field.label)}</span>`
             : `<label class="setting-label" for="${id}">${tx(field.label)}</label>`}
           <span class="mod-dot" title="${esc(t('Modified from default'))}"></span>
+          ${!launchOnly ? '' : `<span class="apply-note">${tx('Next launch')}</span>`}
         </div>
         <p class="setting-desc">${esc(t(desc))}</p>
       </div>
       <div class="${cellClass}">
         <button type="button" class="btn sm icon-only ghost revert-btn"
           data-revert-kind="option" data-revert-key="${esc(field.key)}"
-          title="${tx('Reset {0}', t(field.label))}" aria-label="${tx('Reset {0}', t(field.label))}"${dim.disabled ? ' disabled' : ''}>${icons.revert}</button>
+          title="${tx('Reset {0}', t(field.label))}" aria-label="${tx('Reset {0}', t(field.label))}"${dim.disabled && controller ? ' disabled' : ''}>${icons.revert}</button>
         ${controlHtml}
       </div>
     </div>`
@@ -2292,6 +2303,10 @@ function replaceContent(host: HTMLElement, html: string): void {
   next?.focus({ preventScroll: true })
 }
 
+function fields(group: string): string[] {
+  return groupFields([...definitions.values()], group)
+}
+
 function drawSettingsTabContent(): void {
   const host = el('settings-content')
   if (!host) return
@@ -2310,25 +2325,15 @@ function drawSettingsTabContent(): void {
     resetBtn.hidden = settingsTab === 'game'
   }
 
-  if (settingsTab === 'graphics') {
-    replaceContent(host, `
-      <div class="flat-rows">${graphicsTabFields.map(renderFieldByKey).join('')}</div>
-      <div class="adv-section">
-        <h3 class="adv-section-title">${esc(t('Post-Processing & Screen Effects'))}</h3>
-        <div class="flat-rows">${postfxFields.map(renderFieldByKey).join('')}</div>
-      </div>
-      <div class="adv-section">
-        <h3 class="adv-section-title">${esc(t('World & Performance'))}</h3>
-        <div class="flat-rows">${worldFields.map(renderFieldByKey).join('')}</div>
-      </div>`)
-    return
-  }
-
-  if (settingsTab === 'upscaling') {
-    replaceContent(host, `
-      ${renderUpscalingCallout()}
-      ${renderDlssRuntimeCallouts()}
-      <div class="flat-rows">${upscalingTabFields.map(renderFieldByKey).join('')}</div>`)
+  if (settingsTab === 'display' || settingsTab === 'graphics' || settingsTab === 'upscaling') {
+    const groups = settingsTab === 'display' ? ['Display']
+      : settingsTab === 'upscaling' ? ['Upscaling & Frame Gen']
+      : ['Graphics', 'Post-Processing & Screen Effects', 'World & Performance']
+    const sections = groups.map((group, i) => `
+      ${i ? `<h3 class="adv-section-title">${tx(group)}</h3>` : ''}
+      <div class="flat-rows">${fields(group).map(renderFieldByKey).join('')}</div>`).join('')
+    const setup = settingsTab === 'upscaling' ? renderUpscalingCallout() + renderDlssRuntimeCallouts() : ''
+    replaceContent(host, setup + sections)
     return
   }
 
@@ -2389,7 +2394,7 @@ function drawSettingsTabContent(): void {
     return
   }
 
-  // Advanced tab: search bar + Engine Tuning + Overrides + Untested 65 engine fields
+  const experimental = settingsTab === 'experimental'
   const words = search.toLowerCase().trim().split(/\s+/).filter(Boolean)
   const matches = (...parts: string[]): boolean => {
     if (!words.length) return true
@@ -2400,6 +2405,7 @@ function drawSettingsTabContent(): void {
   const filterKeys = (keys: string[], groupLabel: string, searchAliases: string): string =>
     keys
       .map(key => {
+        if (modifiedOnly && !isFieldModified(key)) return ''
         const def = definitions.get(key)
         if (def && matches(groupLabel, searchAliases, key, def.label, def.description, friendlyDescriptions[key] ?? '', ...(segmentedTitleControls[key] ?? []).map(item => item.label), ...def.choices, ...def.choices.map(formatChoiceLabel))) {
           return renderTitleSettingRow(def)
@@ -2413,32 +2419,18 @@ function drawSettingsTabContent(): void {
       })
       .join('')
 
-  const engineHtml = filterKeys(advancedEngineFields, 'Engine & Performance Tuning', 'engine performance tuning')
-  const overridesHtml =
+  const engineHtml = experimental ? '' : filterKeys([...fields('Advanced'), ...advancedEngineFields], 'Engine & Performance Tuning', 'engine performance tuning')
+  const overridesHtml = experimental ? '' :
     filterKeys(advancedOverrideFields, 'Overrides & Entitlements', 'overrides entitlements mfg unlocker') +
-    (matches('shader replacements folder override', 'shaderReplace', t('Shader Replacements Folder')) ? renderPathSettingRow('shaderReplace') : '')
+    ((!modifiedOnly || config.paths.shaderReplace) && matches('shader replacements folder override', 'shaderReplace', t('Shader Replacements Folder')) ? renderPathSettingRow('shaderReplace') : '')
 
-  const advancedDefs = [...definitions.values()].filter(def => def.advanced)
-  let untestedCount = 0
-  const untestedGroupsHtml = advancedGroups
-    .map(group => {
-      const defs = advancedDefs.filter(
-        def =>
-          advancedGroup(def) === group &&
-          matches('Untested Title Graphics', 'untested engine graphics', group, def.key, def.label, def.description, ...def.choices, ...def.choices.map(formatChoiceLabel)),
-      )
-      if (!defs.length) return ''
-      untestedCount += defs.length
-      return `<div class="adv-group-title">${tx(group)} · ${defs.length}</div>
-        <div class="flat-rows inset">${defs.map(renderTitleSettingRow).join('')}</div>`
-    })
-    .join('')
-
+  const advancedDefs = [...definitions.values()].filter(def => def.advanced).sort((a, b) => a.order - b.order)
+  const groups = new Set(advancedDefs.map(def => def.group))
   let sections = ''
   if (engineHtml) {
     sections += `
       <div class="adv-section">
-        <h3 class="adv-section-title">${tx('DLSS and performance')}</h3>
+        <h3 class="adv-section-title">${tx('Engine & Performance Tuning')}</h3>
         <div class="flat-rows">${engineHtml}</div>
       </div>`
   }
@@ -2449,25 +2441,26 @@ function drawSettingsTabContent(): void {
         <div class="flat-rows">${overridesHtml}</div>
       </div>`
   }
-  if (untestedGroupsHtml) {
-    const isOpen = words.length > 0 || untestedOpen
-    sections += `
-      <details class="card adv-disclosure" id="advanced-disclosure"${isOpen ? ' open' : ''}>
-        <summary>
-          <span class="card-head-left">
-            <span class="card-title">${tx('Experimental graphics')}</span>
-            <span class="card-subtitle">${tx('{0} raw engine settings · host effect untested', untestedCount)}</span>
-          </span>
-          <span class="chevron">${icons.chevron}</span>
-        </summary>
-        ${untestedGroupsHtml}
+  if (experimental) {
+    for (const group of groups) {
+      const defs = advancedDefs.filter(d => d.group === group && (!modifiedOnly || isTitleModified(d.key))
+        && matches(group, d.key, d.label, d.description, ...d.choices, ...d.choices.map(formatChoiceLabel)))
+      if (!defs.length) continue
+      const open = words.length || modifiedOnly || expandedGroups.has(group)
+      sections += `<details class="card adv-disclosure" data-group="${esc(group)}"${open ? ' open' : ''}>
+        <summary><span class="card-head-left">
+          <span class="card-title">${tx(group)}</span>
+          <span class="card-subtitle">${defs.length}</span>
+        </span><span class="chevron">${icons.chevron}</span></summary>
+        <div class="flat-rows inset">${defs.map(renderTitleSettingRow).join('')}</div>
       </details>`
+    }
   }
 
   // Filtering must not replace the active input (including during IME composition).
-  const results = sections || `<div class="empty-state">${tx('No advanced settings match “{0}”.', search.trim())}</div>`
+  const results = sections || `<div class="empty-state">${tx('No advanced settings match “{0}”.', search.trim() || t('Modified only'))}</div>`
   const existing = el('advanced-results')
-  if (existing) {
+  if (existing && existing.dataset.page === settingsTab) {
     replaceContent(existing, results)
     const clear = el('search-clear')
     if (clear) clear.hidden = !search
@@ -2481,11 +2474,13 @@ function drawSettingsTabContent(): void {
           placeholder="${tx('Filter advanced & engine settings…')}" autocomplete="off" spellcheck="false" aria-label="${tx('Filter advanced settings')}">
         <button type="button" class="search-clear" id="search-clear" data-action="clear-search" aria-label="${tx('Clear search')}"${search ? '' : ' hidden'}>${icons.close}</button>
       </div>
+      <button type="button" class="btn sm ghost" data-action="modified-only" aria-pressed="${modifiedOnly}">${tx('Modified only')}</button>
       <button type="button" class="btn sm ghost" data-action="reload-settings" title="${tx('Reload settings.ini from disk')}">
         ${icons.refresh}<span>${tx('Reload INI')}</span>
       </button>
     </div>
-    <div id="advanced-results" class="settings-content">${results}</div>`
+    ${experimental ? `<p class="settings-context">${tx('Native effects and live safety are unverified.')}</p>` : ''}
+    <div id="advanced-results" data-page="${settingsTab}" class="settings-content">${results}</div>`
 }
 
 function renderSettings(): string {
@@ -3525,20 +3520,21 @@ async function resetActiveSettingsTab(): Promise<void> {
 
   let launchChanged = false
   let tabLabel = ''
-  if (settingsTab === 'graphics') {
+  if (settingsTab === 'display') {
+    tabLabel = 'Display'
+    launchChanged = resetKeys(fields('Display'))
+  } else if (settingsTab === 'graphics') {
     tabLabel = 'Graphics'
-    launchChanged = resetKeys([...graphicsTabFields, ...postfxFields, ...worldFields])
+    launchChanged = resetKeys(['Graphics', 'Post-Processing & Screen Effects', 'World & Performance'].flatMap(fields))
   } else if (settingsTab === 'upscaling') {
     tabLabel = 'Upscaling & Frame Gen'
-    launchChanged = resetKeys(upscalingTabFields)
+    launchChanged = resetKeys(fields('Upscaling & Frame Gen'))
   } else if (settingsTab === 'advanced') {
     tabLabel = 'Advanced'
-    const allAdv = [
-      ...advancedEngineFields,
-      ...advancedOverrideFields,
-      ...[...definitions.values()].filter(d => d.advanced).map(d => d.key),
-    ]
-    launchChanged = resetKeys(allAdv)
+    launchChanged = resetKeys([...fields('Advanced'), ...advancedEngineFields, ...advancedOverrideFields])
+  } else if (settingsTab === 'experimental') {
+    tabLabel = 'Experimental'
+    resetKeys([...definitions.values()].filter(d => d.advanced).map(d => d.key))
   }
 
   drawSettingsTabContent()
@@ -4358,10 +4354,18 @@ function wireEvents(): void {
         selectTab(button.dataset.tab as Tab, button.getAttribute('role') !== 'tab')
       } else if (button.dataset.settingsTab) {
         capturingBind = null
+        if (settingsTab !== button.dataset.settingsTab) {
+          search = ''
+          modifiedOnly = false
+        }
         settingsTab = button.dataset.settingsTab as SettingsTab
         drawSettingsTabContent()
         const canvas = el('canvas')
         if (canvas) canvas.scrollTop = 0
+      } else if (button.dataset.action === 'modified-only') {
+        modifiedOnly = !modifiedOnly
+        button.setAttribute('aria-pressed', String(modifiedOnly))
+        drawSettingsTabContent()
       } else if (button.dataset.action) {
         await runAction(button.dataset.action, button)
       } else if (button.dataset.pick) {
@@ -4492,7 +4496,6 @@ function wireEvents(): void {
       // Invalidate older checks as soon as typing resumes, before the next blur.
       cacheEdit = { value: target.value }
     } else if (target.id === 'setting-search') {
-      if (!search.trim()) untestedOpen = !!el<HTMLDetailsElement>('advanced-disclosure')?.open
       search = target.value
       drawSettingsTabContent()
     } else if (target.dataset.slider) {
@@ -4543,8 +4546,9 @@ function wireEvents(): void {
       const target = event.target as HTMLElement
       if (target.id === 'palette-tokens-disclosure') {
         tokensOpen = (target as HTMLDetailsElement).open
-      } else if (target.id === 'advanced-disclosure') {
-        untestedOpen = (target as HTMLDetailsElement).open
+      } else if (target.dataset.group && !search.trim() && !modifiedOnly) {
+        if ((target as HTMLDetailsElement).open) expandedGroups.add(target.dataset.group)
+        else expandedGroups.delete(target.dataset.group)
       } else if (target.id === 'kb-look-disclosure') {
         lookKeysOpen = (target as HTMLDetailsElement).open
       }

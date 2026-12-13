@@ -1,6 +1,21 @@
 // Traduction française du lanceur VODKA.
 // La clé est le texte anglais source ; utilisez les mêmes arguments numérotés ({0}, {1}…) dans la traduction.
 export default {
+  "Native requested \u00b7 Quality predicted": "Natif demandé · Qualité prévue",
+  "Choose how the image is reconstructed.": "Choisissez la méthode de reconstruction.",
+  "Rendered FPS cap": "Limite des IPS rendues",
+  "Before frame generation.": "Avant la génération d’images.",
+  "Next launch": "Prochain lancement",
+  "Renderer reset": "Réinitialisation du rendu",
+  "Unverified": "Non vérifié",
+  "Live request": "Demande en jeu",
+  "Modified only": "Modifiés uniquement",
+  "Native effects and live safety are unverified.": "Les effets natifs et la sécurité des changements en jeu restent à vérifier.",
+  "Upscaling": "Mise à l’échelle",
+  "Estimated input size. Check F9 during play.": "Entrée estimée. Vérifiez avec F9 en jeu.",
+  "Reduces detail on streamed textures only.": "Réduit uniquement le détail des textures chargées en continu.",
+  "Streamed texture detail": "Détail des textures en flux",
+  "DLSS / FSR": "DLSS / FSR",
   "Aircraft Pitch Forward": "Piquer",
   "Lower the nose. Bind both pitch directions to use forward/back for throttle.": "Baisse le nez de l’appareil. Assignez les deux sens du tangage pour régler la poussée avec les touches avancer et reculer.",
   "Aircraft Pitch Back": "Cabrer",

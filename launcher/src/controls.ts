@@ -335,11 +335,13 @@ export const launchFields: LaunchFieldMeta[] = [
 ]
 
 export const settingsTabs: { id: SettingsTab; label: string }[] = [
+  { id: 'display', label: 'Display' },
+  { id: 'upscaling', label: 'Upscaling' },
   { id: 'graphics', label: 'Graphics' },
-  { id: 'upscaling', label: 'Upscaling & Frame Gen' },
+  { id: 'advanced', label: 'Advanced' },
+  { id: 'experimental', label: 'Experimental' },
   { id: 'keybinds', label: 'Controls' },
   { id: 'game', label: 'Game & Paths' },
-  { id: 'advanced', label: 'Advanced' },
 ]
 
 export interface KeybindActionMeta {
@@ -448,52 +450,23 @@ export const keybindGroups: KeybindGroupMeta[] = [
   },
 ]
 
-/** Player-facing primary Graphics tab fields (in clean player priority order). */
-export const graphicsTabFields: string[] = [
-  'console',
-  'display_mode',
-  'hdr',
-  'resolution',
-  'ultrawide',
-  'allowTearing',
-  'vsync',
-  'frame_rate',
-  'texture_detail',
-  'gamma',
-  'first_person',
-  'first_person_fov',
-  'perfOverlay',
-  'panel_scale',
-  'hidePipelineBanner',
-]
+// Merge launcher-only fields with the registry's ordered groups.
+export function groupFields(defs: Definition[], group: string): string[] {
+  return defs.filter(d => d.group === group).flatMap(({ key }) => {
+    if (key === 'resolution') return ['console', key, 'ultrawide']
+    if (key === 'display_mode') return [key, 'vsync', 'allowTearing']
+    if (key === 'panel_scale') return ['perfOverlay', key, 'hidePipelineBanner']
+    if (key === 'frame_generator') return [key, 'useMfgUnlocker']
+    return [key]
+  })
+}
 
-/** DualSense options shown on the Controls page. */
+export function generationLimit(generator: string, nvidia: boolean, intel: boolean): string | undefined {
+  if (generator === 'fsr' || (generator === 'default' && !nvidia)) return 'fsr'
+  if (generator === 'xess' && !intel) return 'xess'
+}
+
 export const dualsenseFields: string[] = ['dsInput', 'dsTriggers', 'dsTriggerStrength', 'dsLightbar', 'dsHaptics']
-
-/** Post-processing & screen effect toggles shown under Graphics. */
-export const postfxFields: string[] = [
-  'motion_blur',
-  'depth_of_field',
-  'vignette',
-  'aim_vignette',
-  'dark_edges',
-  'heat_haze',
-]
-
-/** World detail & population: lower to cut CPU load in the city (applied live). */
-export const worldFields: string[] = ['draw_scale', 'crowd_density', 'traffic_density']
-
-/** Dedicated Upscaling & Frame Gen tab fields. */
-export const upscalingTabFields: string[] = [
-  'upscaler',
-  'upscaler_mode',
-  'ray_reconstruction',
-  'upscaler_sharpening',
-  'frame_generation',
-  'frame_generator',
-  'useMfgUnlocker',
-  'reflex',
-]
 
 /** Game & everyday paths tab (launch preference + core user directories). */
 export const gameTabLaunchFields: string[] = ['gameLanguage', 'autoMinimize', 'skipIntro', 'weatherFix']
@@ -503,7 +476,6 @@ export const gameTabPathKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir'
 export const advancedEngineFields: string[] = [
   'dlssPreset',
   'dlssInt8',
-  'upscaler_sharpener',
   'asyncCompute',
   'prepareMode',
   'lazyPipelines',
@@ -514,11 +486,6 @@ export const advancedEngineFields: string[] = [
   'cardBudget',
   'keptMipsMb',
   'dstorageCacheGb',
-  'scaling_mode',
-  'taa',
-  'motion_blur_limit',
-  'motion_blur_scale',
-  'sync_interval',
 ]
 
 export const advancedOverrideFields: string[] = ['mfgUnlocker', 'ultimateEdition', 'viceCityPack']
@@ -528,16 +495,16 @@ export const friendlyDescriptions: Record<string, string> = {
   display_mode: 'Press Alt+Enter to switch between windowed and borderless.',
   hdr: 'Turn on HDR in Windows first. Restart the game to apply.',
   resolution: 'Higher resolutions look sharper and use more video memory.',
-  frame_rate: 'Limits FPS for steadier motion.',
-  upscaler: 'Boosts FPS by rendering fewer pixels.',
-  upscaler_mode: 'Choose Quality for detail, Performance for speed or DLAA for native resolution.',
+  frame_rate: 'Before frame generation.',
+  upscaler: 'Choose how the image is reconstructed.',
+  upscaler_mode: 'Estimated input size. Check F9 during play.',
   ray_reconstruction: 'Uses DLSS to reduce noise in reflections and lighting.',
   upscaler_sharpening: 'Adjusts edge sharpness after upscaling.',
   upscaler_sharpener: 'RCAS reduces halos. CAS brings out fine detail.',
   frame_generation: 'Adds extra frames for smoother motion.',
   frame_generator: 'DLSS needs an RTX card. FSR works on most GPUs.',
   reflex: 'Reduces the delay between input and what you see.',
-  texture_detail: 'Lower this if you run out of video memory.',
+  texture_detail: 'Reduces detail on streamed textures only.',
   motion_blur: 'Blurs movement to make it look smoother.',
   depth_of_field: 'Blurs objects outside the focus area.',
   vignette: 'Darkens the corners of the screen.',
@@ -636,28 +603,6 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
 export function isBinarySwitchDef(def: Definition): boolean {
   return def.choices.length === 2 && def.choices[0] === 'off' && def.choices[1] === 'on'
 }
-
-export function advancedGroup({ key }: Definition): string {
-  if (key.includes('shadow') || key.startsWith('rt_') || key === 'bvh_quality') return 'Shadows & Ray Tracing'
-  if (
-    /(lighting|illumination|transmission|subsurface|volumetrics|lens_flares|timecycle)/.test(key) &&
-    !key.startsWith('water_')
-  ) {
-    return 'Lighting & Global Illumination'
-  }
-  if (/(water|mirror|reflection|ssro)/.test(key)) return 'Water & Reflections'
-  if (key.startsWith('vehicle_') || key.startsWith('ped_')) return 'World, Vehicles & Peds'
-  if (/(lod|texture|tex_|mip|cull|imposter)/.test(key) && !key.startsWith('weapon_')) return 'LOD & Streaming'
-  return 'World, Vehicles & Peds'
-}
-
-export const advancedGroups = [
-  'Shadows & Ray Tracing',
-  'Lighting & Global Illumination',
-  'Water & Reflections',
-  'LOD & Streaming',
-  'World, Vehicles & Peds',
-]
 
 export const runtimeHighlights: Record<string, string> = {
   agility: 'Core D3D12',

@@ -5,8 +5,8 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import {
-  launchFields, dualsenseFields, advancedEngineFields, graphicsTabFields, friendlyDescriptions, allowsNative, renderDimensions, segmentedTitleControls,
-  advancedGroups, runtimeHighlights, keybindGroups, sprintModeOptions, promptStyleOptions, autoCenterOptions,
+  launchFields, dualsenseFields, advancedEngineFields, groupFields, friendlyDescriptions, allowsNative, renderDimensions, segmentedTitleControls,
+  runtimeHighlights, keybindGroups, sprintModeOptions, promptStyleOptions, autoCenterOptions,
 } from '../src/controls.ts'
 import { getLanguage, LAUNCHER_LANGUAGES, setLanguage, systemLocale, t } from '../src/i18n.ts'
 import { PALETTE_PRESETS } from '../src/palette.ts'
@@ -142,6 +142,7 @@ test('PlayStation input uses one localized select and preserves effects while SD
 })
 
 test('Graphics groups the F9 size with its switch and translates both the label and hint', async () => {
+  const graphicsTabFields = groupFields([{ key: 'panel_scale', group: 'Graphics' }], 'Graphics')
   assert.equal(graphicsTabFields.filter(key => key === 'panel_scale').length, 1)
   assert.equal(graphicsTabFields[graphicsTabFields.indexOf('perfOverlay') + 1], 'panel_scale')
   for (const code of languages) {
@@ -214,7 +215,7 @@ function titleChoiceLabels(main, settings) {
 }
 
 function requiredMessages() {
-  const required = new Set([...advancedGroups, ...Object.values(runtimeHighlights)])
+  const required = new Set(Object.values(runtimeHighlights))
   const stats = new ShaderStats()
   required.add(stats.label)
   stats.compatibility = true
@@ -228,6 +229,7 @@ function requiredMessages() {
     }
   }
   const settings = read('../../crates/larp-game/src/settings.rs')
+  for (const [, group] of settings.matchAll(/=> \(\d+, "([^"]+)"\)/g)) required.add(group)
   for (const file of ['main', 'controls', 'ui', 'palette', 'backend-text', 'mods', 'shaderStats']) {
     const root = ts.createSourceFile(file + '.ts', read('../src/' + file + '.ts'), ts.ScriptTarget.Latest, true)
     if (file === 'main') for (const label of titleChoiceLabels(root, settings)) required.add(label)

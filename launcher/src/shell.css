@@ -1771,3 +1771,16 @@ html[dir="rtl"] .select-native[data-option="resolution"]:has(option:checked:not(
 .version-picker p { color: var(--fg-subtle); line-height: 1.5; margin: 12px 0; }
 .version-picker .select-wrap { width: 100%; }
 .version-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; justify-content: flex-end; }
+
+/* Use existing text and accent tokens across bundled and custom themes. */
+.settings-shell .underline-tab { padding-inline: 8px; }
+.apply-note, .settings-context {
+  color: var(--fg-subtle);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.settings-context { margin: 0 0 10px; }
+.adv-search-row { flex-wrap: wrap; }
+.adv-search-row [aria-pressed="true"] { color: var(--accent); border-color: currentColor; }
+.adv-disclosure + .adv-disclosure { margin-top: 8px; }
+.adv-disclosure code.setting-desc { overflow-wrap: anywhere; }
