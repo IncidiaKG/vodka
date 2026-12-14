@@ -411,8 +411,8 @@ mod tests {
 
         struct Host(std::sync::Arc<Mutex<Option<(usize, Motors)>>>);
         impl Source for Host {
-            fn pad(&mut self, slot: usize) -> Option<PadState> {
-                (slot == 2).then_some(PadState { buttons: 7, ..PadState::default() })
+            fn pad(&mut self, slot: usize) -> Option<(PadState, u32)> {
+                (slot == 2).then_some((PadState { buttons: 7, ..PadState::default() }, 42))
             }
             fn pad_is_playstation(&self, slot: usize) -> bool { slot == 2 }
             fn keys(&mut self) -> Vec<KeyState> { Vec::new() }
@@ -425,7 +425,9 @@ mod tests {
         let hub = Hub::new(Box::new(Host(output.clone())));
         let mut source = lock(&hub.source);
         assert!(source.pad(0).is_none());
-        assert_eq!(correct(source.pad(2).unwrap(), [12; 8]).buttons, 7);
+        let (pad, id) = source.pad(2).unwrap();
+        assert_eq!(id, 42);
+        assert_eq!(correct(pad, [12; 8]).buttons, 7);
         assert!(source.pad_is_playstation(2));
         assert!(!source.pad_is_playstation(0));
         let request = Feedback::default().motors(128, 4096);
